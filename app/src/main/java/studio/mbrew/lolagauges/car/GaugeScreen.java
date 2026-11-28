@@ -1,0 +1,112 @@
+package studio.mbrew.lolagauges.car;
+
+import android.os.Handler;
+import android.os.Looper;
+
+import androidx.annotation.NonNull;
+import androidx.car.app.CarContext;
+import androidx.car.app.Screen;
+import androidx.car.app.constraints.ConstraintManager;
+import androidx.car.app.model.Action;
+import androidx.car.app.model.CarIcon;
+import androidx.car.app.model.GridItem;
+import androidx.car.app.model.GridTemplate;
+import androidx.car.app.model.ItemList;
+import androidx.car.app.model.Template;
+import androidx.core.graphics.drawable.IconCompat;
+import androidx.lifecycle.DefaultLifecycleObserver;
+import androidx.lifecycle.LifecycleOwner;
+
+import java.util.List;
+
+import studio.mbrew.lolagauges.GaugeRenderer;
+import studio.mbrew.lolagauges.Prefs;
+import studio.mbrew.lolagauges.obd.Gauge;
+import studio.mbrew.lolagauges.obd.ObdManager;
+
+/**
+ * The Android Auto screen: a grid of gauge dials, redrawn about once a second. Android Auto only
+ * allows apps to fill in its own templates, so each dial is an image inside a grid item.
+ */
+public final class GaugeScreen extends Screen implements DefaultLifecycleObserver {
+
+    private static final long REFRESH_MS = 1000;
+    private static final int IMAGE_PX = 220;
+
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final GaugeRenderer renderer = new GaugeRenderer();
+    private final ObdManager obd;
+
+    private final Runnable tick = new Runnable() {
+        @Override
+        public void run() {
+            invalidate();
+            handler.postDelayed(this, REFRESH_MS);
+        }
+    };
+
+    public GaugeScreen(@NonNull CarContext carContext) {
+        super(carContext);
+        obd = ObdManager.get(carContext);
+        getLifecycle().addObserver(this);
+    }
+
+    @Override
+    public void onStart(@NonNull LifecycleOwner owner) {
+        // Connect on our own if the phone app isn't already doing it.
+        obd.startIfIdle();
+        handler.postDelayed(tick, REFRESH_MS);
+    }
+
+    @Override
+    public void onStop(@NonNull LifecycleOwner owner) {
+        handler.removeCallbacks(tick);
+    }
+
+    @NonNull
+    @Override
+    public Template onGetTemplate() {
+        boolean imperial = Prefs.imperial(getCarContext());
+        List<Gauge> gauges = obd.visibleGauges();
+        int limit = gridLimit();
+
+        ItemList.Builder list = new ItemList.Builder();
+        if (obd.isRunning()) {
+            int count = Math.min(limit, gauges.size());
+            for (int i = 0; i < count; i++) {
+                Gauge g = gauges.get(i);
+                double value = obd.value(g);
+                CarIcon image = new CarIcon.Builder(IconCompat.createWithBitmap(
+                        renderer.toBitmap(IMAGE_PX, g, value, imperial))).build();
+                // The title must stay the same between refreshes, so the live number goes in
+                // the text line and in the image.
+                list.addItem(new GridItem.Builder()
+                        .setTitle(g.label)
+                        .setText(g.format(value, imperial) + " " + g.displayUnit(imperial))
+                        .setImage(image, GridItem.IMAGE_TYPE_LARGE)
+                        .build());
+            }
+        }
+        list.setNoItemsMessage(obd.isRunning()
+                ? "No gauges selected. Pick some in the phone app."
+                : "Open Lola Gauges on the phone and connect to the OBD adapter once.");
+
+        return new GridTemplate.Builder()
+                .setTitle("Lola Gauges")
+                .setHeaderAction(Action.APP_ICON)
+                .setSingleList(list.build())
+                .build();
+    }
+
+    private int gridLimit() {
+        try {
+            if (getCarContext().getCarAppApiLevel() >= 2) {
+                return getCarContext().getCarService(ConstraintManager.class)
+                        .getContentLimit(ConstraintManager.CONTENT_LIMIT_TYPE_GRID);
+            }
+        } catch (RuntimeException e) {
+            // fall through to the safe default
+        }
+        return 6;
+    }
+}

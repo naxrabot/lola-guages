@@ -1,0 +1,52 @@
+plugins {
+    id 'com.android.application'
+}
+
+// The GitHub build passes its run number so every build installs over the previous one.
+def buildNumber = (project.findProperty('buildNumber') ?: '1') as int
+
+android {
+    namespace 'studio.mbrew.lolagauges'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'studio.mbrew.lolagauges'
+        minSdk 26
+        targetSdk 34
+        versionCode buildNumber
+        versionName "0.1.${buildNumber}"
+    }
+
+    // One fixed key kept in the repo, so APKs from different builds can update each other.
+    // This is a personal sideload key, not a Play Store key.
+    signingConfigs {
+        shared {
+            storeFile rootProject.file('keystore/lola-gauges.jks')
+            storePassword 'lolagauges'
+            keyAlias 'lola'
+            keyPassword 'lolagauges'
+        }
+    }
+
+    buildTypes {
+        debug {
+            signingConfig signingConfigs.shared
+        }
+        release {
+            signingConfig signingConfigs.shared
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    // Android Auto templates.
+    implementation 'androidx.car.app:app:1.4.0'
+    // Keeps the Kotlin runtime pieces pulled in by AndroidX on one version.
+    implementation platform('org.jetbrains.kotlin:kotlin-bom:1.9.24')
+}
