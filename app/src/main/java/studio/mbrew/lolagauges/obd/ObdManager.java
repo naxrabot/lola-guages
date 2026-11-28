@@ -18,6 +18,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
+import studio.mbrew.lolagauges.DashStore;
 import studio.mbrew.lolagauges.Prefs;
 
 /**
@@ -103,12 +104,28 @@ public final class ObdManager {
         return true; // battery voltage comes from the adapter itself
     }
 
-    /** The gauges to show: picked by the user and available on this car. */
-    public List<Gauge> visibleGauges() {
-        Set<String> hidden = Prefs.hiddenGauges(app);
+    /** The automatic pick when the user has not laid out a screen: first ten the car has. */
+    public List<Gauge> defaultGauges() {
         List<Gauge> out = new ArrayList<>();
         for (Gauge g : Gauge.ALL) {
-            if (!hidden.contains(g.key) && isSupported(g)) {
+            if (out.size() < 10 && isSupported(g)) {
+                out.add(g);
+            }
+        }
+        return out;
+    }
+
+    /** Every gauge that is on a dashboard and available on this car. */
+    public List<Gauge> visibleGauges() {
+        Set<String> keys = DashStore.savedKeys(app);
+        if (!DashStore.allSaved(app)) {
+            for (Gauge g : defaultGauges()) {
+                keys.add(g.key);
+            }
+        }
+        List<Gauge> out = new ArrayList<>();
+        for (Gauge g : Gauge.ALL) {
+            if (keys.contains(g.key) && isSupported(g)) {
                 out.add(g);
             }
         }
@@ -272,9 +289,11 @@ public final class ObdManager {
         int slowIndex = 0;
         int silentCycles = 0;
         while (running) {
-            Set<String> hidden = Prefs.hiddenGauges(app);
-            boolean wantEconomy = !hidden.contains(Gauge.KEY_MPG)
-                    && isSupported(Gauge.byKey(Gauge.KEY_MPG));
+            Set<String> wanted = new HashSet<>();
+            for (Gauge g : visibleGauges()) {
+                wanted.add(g.key);
+            }
+            boolean wantEconomy = wanted.contains(Gauge.KEY_MPG);
             List<Gauge> fast = new ArrayList<>();
             List<Gauge> slow = new ArrayList<>();
             for (Gauge g : Gauge.ALL) {
@@ -282,7 +301,7 @@ public final class ObdManager {
                     continue;
                 }
                 boolean neededForEconomy = wantEconomy && (g.pid == 0x0D || g.pid == 0x10);
-                if (hidden.contains(g.key) && !neededForEconomy) {
+                if (!wanted.contains(g.key) && !neededForEconomy) {
                     continue;
                 }
                 (g.fast ? fast : slow).add(g);

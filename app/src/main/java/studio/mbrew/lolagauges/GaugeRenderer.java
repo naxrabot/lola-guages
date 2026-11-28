@@ -2,92 +2,248 @@ package studio.mbrew.lolagauges;
 
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.RectF;
+import android.graphics.SweepGradient;
 import android.graphics.Typeface;
+
+import java.util.Locale;
 
 import studio.mbrew.lolagauges.obd.Gauge;
 
-/** Draws one gauge dial. Used by the phone tiles and to make the Android Auto images. */
+/** Draws one gauge in any of the styles. Used by the phone dashboard and for Android Auto. */
 public final class GaugeRenderer {
 
-    public static final int COLOR_BG = 0xFF0B0D10;
-    public static final int COLOR_TILE = 0xFF15191E;
-    public static final int COLOR_TRACK = 0xFF2A313A;
-    public static final int COLOR_ACCENT = 0xFFE5383B; // red, for Lola
-    public static final int COLOR_OK = 0xFFE8ECF1;
-    public static final int COLOR_WARN = 0xFFFFB703;
-    public static final int COLOR_DIM = 0xFF8A94A3;
+    public static final int STYLE_RING = 0;
+    public static final int STYLE_SEGMENTS = 1;
+    public static final int STYLE_BAR = 2;
+    public static final int STYLE_NUMBER = 3;
+    public static final String[] STYLE_NAMES = {"Ring", "Segments", "Bar", "Number only"};
 
-    private static final float START_ANGLE = 135f;
+    public static final int[] COLORS = {
+            0xFFFF3B47, 0xFF21D4FD, 0xFF5CF2A6, 0xFFFFB703, 0xFFB388FF, 0xFFFF7A1A, 0xFFF2F4F7};
+    public static final String[] COLOR_NAMES = {
+            "Red", "Ice blue", "Mint", "Amber", "Violet", "Orange", "White"};
+
+    public static final int COLOR_BG = 0xFF000000;
+    public static final int COLOR_TEXT = 0xFFF2F4F7;
+    public static final int COLOR_DIM = 0xFF7D8794;
+    private static final int COLOR_TRACK = 0x1FFFFFFF;
+    private static final int COLOR_WARN = 0xFFFFB703;
+    private static final int COLOR_WARN_ALT = 0xFFFF3B47;
+
+    private static final float START = 135f;
     private static final float SWEEP = 270f;
+    private static final int SEGMENTS = 40;
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF arc = new RectF();
+    private final Matrix matrix = new Matrix();
+    private final Typeface light = Typeface.create("sans-serif-light", Typeface.NORMAL);
+    private final Typeface medium = Typeface.create("sans-serif-medium", Typeface.NORMAL);
 
     /**
-     * @param showLabel draw the gauge name under the dial (the car screen shows it separately)
+     * @param shown  the value the bar/arc should show (may be mid-animation), metric
+     * @param actual the latest real value, used for the number, metric
      */
-    public void draw(Canvas canvas, float w, float h, Gauge g, double metric, boolean imperial,
-            boolean showLabel) {
-        float size = Math.min(w, h);
-        float cx = w / 2f;
-        float cy = h / 2f + (showLabel ? -size * 0.03f : size * 0.04f);
-        float stroke = size * 0.085f;
-        float radius = size * (showLabel ? 0.37f : 0.42f);
-        boolean warn = g.isWarning(metric);
-        boolean hasValue = !Double.isNaN(metric);
+    public void draw(Canvas c, RectF b, Gauge g, double shown, double actual, boolean imperial,
+            int style, int color) {
+        boolean has = !Double.isNaN(actual);
+        boolean warn = g.isWarning(actual);
+        int accent = warn ? (color == COLOR_WARN ? COLOR_WARN_ALT : COLOR_WARN) : color;
+        float frac = has ? g.fraction(Double.isNaN(shown) ? actual : shown) : 0f;
+        String value = g.format(actual, imperial);
+        String unit = g.displayUnit(imperial);
+        String label = g.label.toUpperCase(Locale.US);
+        int valueColor = warn ? accent : (has ? COLOR_TEXT : COLOR_DIM);
 
-        arc.set(cx - radius, cy - radius, cx + radius, cy + radius);
+        switch (style) {
+            case STYLE_BAR:
+                drawBar(c, b, frac, has, accent, value, unit, label, valueColor);
+                break;
+            case STYLE_NUMBER:
+                drawNumber(c, b, accent, value, unit, label, valueColor);
+                break;
+            default:
+                drawRound(c, b, style == STYLE_SEGMENTS, frac, has, accent, value, unit, label,
+                        valueColor);
+        }
+    }
+
+    private void drawRound(Canvas c, RectF b, boolean segments, float frac, boolean has,
+            int accent, String value, String unit, String label, int valueColor) {
+        float size = Math.min(b.width(), b.height());
+        float cx = b.centerX();
+        float cy = b.centerY() + size * 0.02f;
+        float r = size / 2f - size * 0.10f;
+
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeCap(Paint.Cap.ROUND);
-        paint.setStrokeWidth(stroke);
-        paint.setColor(COLOR_TRACK);
-        canvas.drawArc(arc, START_ANGLE, SWEEP, false, paint);
-
-        if (hasValue) {
-            paint.setColor(warn ? COLOR_WARN : COLOR_ACCENT);
-            float sweep = Math.max(0.5f, SWEEP * g.fraction(metric));
-            canvas.drawArc(arc, START_ANGLE, sweep, false, paint);
+        if (segments) {
+            float outer = r + size * 0.02f;
+            float inner = outer - size * 0.075f;
+            paint.setStrokeWidth(size * 0.014f);
+            int lit = has ? Math.round(frac * (SEGMENTS - 1)) : -1;
+            for (int i = 0; i < SEGMENTS; i++) {
+                double a = Math.toRadians(START + SWEEP * i / (SEGMENTS - 1));
+                float cos = (float) Math.cos(a);
+                float sin = (float) Math.sin(a);
+                paint.setColor(i <= lit ? accent : COLOR_TRACK);
+                c.drawLine(cx + inner * cos, cy + inner * sin, cx + outer * cos,
+                        cy + outer * sin, paint);
+            }
+        } else {
+            arc.set(cx - r, cy - r, cx + r, cy + r);
+            paint.setStrokeWidth(size * 0.022f);
+            paint.setColor(COLOR_TRACK);
+            c.drawArc(arc, START, SWEEP, false, paint);
+            if (has) {
+                float sweep = Math.max(0.5f, SWEEP * frac);
+                // Fades in from the start of the arc and glows.
+                SweepGradient fade = new SweepGradient(cx, cy,
+                        new int[] {withAlpha(accent, 0x40), accent, accent},
+                        new float[] {0f, 0.45f, 1f});
+                matrix.setRotate(START - 12f, cx, cy);
+                fade.setLocalMatrix(matrix);
+                paint.setShader(fade);
+                paint.setStrokeWidth(size * 0.042f);
+                paint.setShadowLayer(size * 0.05f, 0, 0, withAlpha(accent, 0xB0));
+                c.drawArc(arc, START, sweep, false, paint);
+                paint.setShader(null);
+                paint.clearShadowLayer();
+                // Bright tip.
+                double a = Math.toRadians(START + sweep);
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(0xFFFFFFFF);
+                c.drawCircle(cx + r * (float) Math.cos(a), cy + r * (float) Math.sin(a),
+                        size * 0.013f, paint);
+            }
         }
 
         paint.setStyle(Paint.Style.FILL);
         paint.setTextAlign(Paint.Align.CENTER);
 
-        String value = g.format(metric, imperial);
-        paint.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
-        paint.setColor(warn ? COLOR_WARN : (hasValue ? COLOR_OK : COLOR_DIM));
-        float valueSize = size * 0.24f;
-        paint.setTextSize(valueSize);
-        float maxWidth = radius * 1.45f;
-        float measured = paint.measureText(value);
-        if (measured > maxWidth) {
-            valueSize *= maxWidth / measured;
-            paint.setTextSize(valueSize);
-        }
-        canvas.drawText(value, cx, cy + valueSize * 0.30f, paint);
+        paint.setTypeface(light);
+        paint.setLetterSpacing(-0.02f);
+        paint.setColor(valueColor);
+        float vs = fit(value, size * 0.27f, r * 1.45f);
+        c.drawText(value, cx, cy + vs * 0.34f, paint);
 
-        paint.setTypeface(Typeface.DEFAULT);
+        paint.setTypeface(medium);
+        paint.setLetterSpacing(0.08f);
         paint.setColor(COLOR_DIM);
-        paint.setTextSize(size * 0.095f);
-        canvas.drawText(g.displayUnit(imperial), cx, cy + radius * 0.62f, paint);
+        paint.setTextSize(size * 0.062f);
+        c.drawText(unit, cx, cy + r * 0.50f, paint);
 
-        if (showLabel) {
-            paint.setColor(COLOR_OK);
-            paint.setTextSize(size * 0.10f);
-            canvas.drawText(g.label, cx, h - size * 0.07f, paint);
+        // The name sits in the opening at the bottom of the ring.
+        paint.setLetterSpacing(0.16f);
+        paint.setColor(COLOR_TEXT);
+        fit(label, size * 0.058f, r * 1.15f);
+        c.drawText(label, cx, cy + r * 0.93f, paint);
+        paint.setLetterSpacing(0f);
+    }
+
+    private void drawBar(Canvas c, RectF b, float frac, boolean has, int accent, String value,
+            String unit, String label, int valueColor) {
+        float w = b.width();
+        float h = b.height();
+        float base = Math.min(h, w * 0.55f);
+        float left = b.left + w * 0.06f;
+        float right = b.right - w * 0.06f;
+        float barY = b.centerY() + base * 0.34f;
+
+        paint.setStyle(Paint.Style.FILL);
+        paint.setTextAlign(Paint.Align.LEFT);
+        paint.setTypeface(medium);
+        paint.setLetterSpacing(0.16f);
+        paint.setColor(COLOR_TEXT);
+        fit(label, base * 0.13f, (right - left) * 0.9f);
+        c.drawText(label, left, b.centerY() - base * 0.30f, paint);
+
+        paint.setTypeface(light);
+        paint.setLetterSpacing(-0.02f);
+        paint.setColor(valueColor);
+        float vs = fit(value, base * 0.42f, (right - left) * 0.62f);
+        float baseline = b.centerY() + base * 0.17f;
+        c.drawText(value, left, baseline, paint);
+        float valueWidth = paint.measureText(value);
+
+        paint.setTypeface(medium);
+        paint.setLetterSpacing(0.08f);
+        paint.setColor(COLOR_DIM);
+        paint.setTextSize(base * 0.13f);
+        c.drawText(unit, left + valueWidth + vs * 0.18f, baseline, paint);
+        paint.setLetterSpacing(0f);
+
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeCap(Paint.Cap.ROUND);
+        paint.setStrokeWidth(base * 0.045f);
+        paint.setColor(COLOR_TRACK);
+        c.drawLine(left, barY, right, barY, paint);
+        if (has) {
+            paint.setStrokeWidth(base * 0.07f);
+            paint.setColor(accent);
+            paint.setShadowLayer(base * 0.10f, 0, 0, withAlpha(accent, 0xB0));
+            c.drawLine(left, barY, left + Math.max(1f, (right - left) * frac), barY, paint);
+            paint.clearShadowLayer();
         }
     }
 
-    /** Renders a square dial image for Android Auto. */
-    public Bitmap toBitmap(int sizePx, Gauge g, double metric, boolean imperial) {
+    private void drawNumber(Canvas c, RectF b, int accent, String value, String unit,
+            String label, int valueColor) {
+        float w = b.width();
+        float h = b.height();
+        float base = Math.min(h, w * 0.6f);
+        float cx = b.centerX();
+        float cy = b.centerY();
+
+        paint.setStyle(Paint.Style.FILL);
+        paint.setTextAlign(Paint.Align.CENTER);
+        paint.setTypeface(medium);
+        paint.setLetterSpacing(0.16f);
+        paint.setColor(accent);
+        fit(label, base * 0.12f, w * 0.88f);
+        c.drawText(label, cx, cy - base * 0.30f, paint);
+
+        paint.setTypeface(light);
+        paint.setLetterSpacing(-0.02f);
+        paint.setColor(valueColor);
+        float vs = fit(value, base * 0.50f, w * 0.84f);
+        c.drawText(value, cx, cy + vs * 0.36f, paint);
+
+        paint.setTypeface(medium);
+        paint.setLetterSpacing(0.08f);
+        paint.setColor(COLOR_DIM);
+        paint.setTextSize(base * 0.12f);
+        c.drawText(unit, cx, cy + base * 0.40f, paint);
+        paint.setLetterSpacing(0f);
+    }
+
+    /** Sets the text size, shrinking it if the text would be wider than maxWidth. */
+    private float fit(String text, float size, float maxWidth) {
+        paint.setTextSize(size);
+        float measured = paint.measureText(text);
+        if (measured > maxWidth && measured > 0) {
+            size *= maxWidth / measured;
+            paint.setTextSize(size);
+        }
+        return size;
+    }
+
+    private static int withAlpha(int color, int alpha) {
+        return (color & 0x00FFFFFF) | (alpha << 24);
+    }
+
+    /** Renders a square ring gauge image for Android Auto. */
+    public Bitmap toBitmap(int sizePx, Gauge g, double metric, boolean imperial, int color) {
         Bitmap bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(bmp);
         paint.setStyle(Paint.Style.FILL);
-        paint.setColor(COLOR_TILE);
+        paint.setColor(0xFF0C0E11);
         float r = sizePx * 0.12f;
         c.drawRoundRect(0, 0, sizePx, sizePx, r, r, paint);
-        draw(c, sizePx, sizePx, g, metric, imperial, false);
+        draw(c, new RectF(0, 0, sizePx, sizePx), g, metric, metric, imperial, STYLE_RING, color);
         return bmp;
     }
 }

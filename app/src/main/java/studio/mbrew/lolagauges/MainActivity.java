@@ -8,23 +8,25 @@ import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothManager;
 import android.content.Context;
 import android.content.Intent;
-import android.content.pm.PackageManager;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.PopupMenu;
-import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -35,21 +37,29 @@ import java.util.Set;
 import studio.mbrew.lolagauges.obd.Gauge;
 import studio.mbrew.lolagauges.obd.ObdManager;
 
-/** The phone screen: status bar on top, a grid of gauge tiles below. */
-public final class MainActivity extends Activity {
+/**
+ * The phone screen: a full-screen dashboard. Tapping shows a small status bar with the
+ * connect button and menu; holding a gauge opens edit mode with its own toolbar.
+ */
+public final class MainActivity extends Activity implements DashboardView.Listener {
 
     private static final int REQ_PERMS = 7;
+    private static final long BAR_VISIBLE_MS = 4000;
 
     /** Set when the user pressed Stop, so rotating or reopening does not reconnect. */
     private static boolean userStopped;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private final List<GaugeView> tiles = new ArrayList<>();
     private ObdManager obd;
+    private DashboardView dashboard;
+    private LinearLayout topBar;
+    private LinearLayout editBar;
     private TextView statusView;
     private TextView connectButton;
-    private GaugeGrid grid;
-    private String shownKeys = "";
+    private TextView styleButton;
+    private TextView colorButton;
+    private TextView removeButton;
+    private long barVisibleUntil;
     private Runnable afterPermission;
 
     private final Runnable tick = new Runnable() {
@@ -65,59 +75,83 @@ public final class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         obd = ObdManager.get(this);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        getWindow().setStatusBarColor(GaugeRenderer.COLOR_BG);
-        getWindow().setNavigationBarColor(GaugeRenderer.COLOR_BG);
 
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
+        FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(GaugeRenderer.COLOR_BG);
-        root.setFitsSystemWindows(true);
 
-        LinearLayout bar = new LinearLayout(this);
-        bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(dp(16), dp(10), dp(8), dp(10));
+        dashboard = new DashboardView(this);
+        dashboard.setListener(this);
+        root.addView(dashboard, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        LinearLayout titles = new LinearLayout(this);
-        titles.setOrientation(LinearLayout.VERTICAL);
-        TextView title = text("Lola Gauges", 20, GaugeRenderer.COLOR_OK);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
+        // Status bar: shown on tap, and whenever the car is not live.
+        topBar = pill();
         statusView = text("", 13, GaugeRenderer.COLOR_DIM);
-        titles.addView(title);
-        titles.addView(statusView);
-        bar.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-
-        connectButton = text("Connect", 15, 0xFFFFFFFF);
-        connectButton.setTypeface(Typeface.DEFAULT_BOLD);
-        connectButton.setPadding(dp(18), dp(10), dp(18), dp(10));
-        GradientDrawable pill = new GradientDrawable();
-        pill.setColor(GaugeRenderer.COLOR_ACCENT);
-        pill.setCornerRadius(dp(22));
-        connectButton.setBackground(pill);
-        connectButton.setOnClickListener(v -> onConnectPressed());
-        bar.addView(connectButton);
-
-        TextView menu = text("⋮", 26, GaugeRenderer.COLOR_OK);
-        menu.setPadding(dp(16), dp(4), dp(12), dp(4));
+        statusView.setPadding(dp(8), 0, dp(12), 0);
+        statusView.setMaxLines(2);
+        topBar.addView(statusView, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        connectButton = barButton("Connect", v -> onConnectPressed());
+        connectButton.setTextColor(0xFFFFFFFF);
+        GradientDrawable red = new GradientDrawable();
+        red.setColor(GaugeRenderer.COLORS[0]);
+        red.setCornerRadius(dp(18));
+        connectButton.setBackground(red);
+        topBar.addView(connectButton);
+        topBar.addView(barButton("Edit", v -> dashboard.setEditing(true)));
+        TextView menu = barButton("⋮", this::showMenu);
+        menu.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
         menu.setContentDescription("Menu");
-        menu.setOnClickListener(this::showMenu);
-        bar.addView(menu);
-        root.addView(bar);
+        topBar.addView(menu);
+        // Narrow enough to fit in portrait too (the activity is not recreated on rotation).
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        int barWidth = Math.min(dp(420), Math.min(dm.widthPixels, dm.heightPixels) - dp(24));
+        FrameLayout.LayoutParams topLp = new FrameLayout.LayoutParams(barWidth,
+                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        topLp.setMargins(dp(12), dp(14), dp(12), 0);
+        root.addView(topBar, topLp);
 
-        grid = new GaugeGrid(this);
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
-        scroll.addView(grid, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        root.addView(scroll, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        // Edit toolbar.
+        editBar = pill();
+        editBar.addView(barButton("Add", v -> addGauge()));
+        styleButton = barButton("Style", v -> pickStyle());
+        colorButton = barButton("Color", v -> pickColor());
+        removeButton = barButton("Remove", v -> dashboard.removeSelected());
+        editBar.addView(styleButton);
+        editBar.addView(colorButton);
+        editBar.addView(removeButton);
+        editBar.addView(barButton("Reset", v -> confirmReset()));
+        TextView done = barButton("Done", v -> dashboard.setEditing(false));
+        done.setTextColor(GaugeRenderer.COLORS[2]);
+        editBar.addView(done);
+        for (int i = 0; i < editBar.getChildCount(); i++) {
+            // Six buttons have to fit across a phone held upright.
+            editBar.getChildAt(i).setPadding(dp(10), dp(9), dp(10), dp(9));
+            ((TextView) editBar.getChildAt(i)).setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        }
+        editBar.setVisibility(View.GONE);
+        FrameLayout.LayoutParams editLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        editLp.setMargins(dp(8), dp(14), dp(8), 0);
+        root.addView(editBar, editLp);
+
         setContentView(root);
+        goFullScreen();
+        onSelectionChanged(null);
+
+        if (!Prefs.hintShown(this)) {
+            Prefs.setHintShown(this);
+            Toast.makeText(this, "Tap for the menu. Hold a gauge to move, resize or restyle it.",
+                    Toast.LENGTH_LONG).show();
+        }
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        if (!obd.isRunning() && !userStopped && (Prefs.demoMode(this) || Prefs.adapterAddress(this) != null)) {
+        if (!obd.isRunning() && !userStopped
+                && (Prefs.demoMode(this) || Prefs.adapterAddress(this) != null)) {
             connect();
         }
         handler.post(tick);
@@ -129,40 +163,160 @@ public final class MainActivity extends Activity {
         handler.removeCallbacks(tick);
     }
 
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            goFullScreen();
+        }
+    }
+
+    /** Hides the status and navigation bars and draws under the camera cut-out. */
+    @SuppressWarnings("deprecation")
+    private void goFullScreen() {
+        Window w = getWindow();
+        if (Build.VERSION.SDK_INT >= 28) {
+            WindowManager.LayoutParams lp = w.getAttributes();
+            lp.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            w.setAttributes(lp);
+        }
+        if (Build.VERSION.SDK_INT >= 30) {
+            w.setDecorFitsSystemWindows(false);
+            WindowInsetsController c = w.getInsetsController();
+            if (c != null) {
+                c.hide(WindowInsets.Type.systemBars());
+                c.setSystemBarsBehavior(
+                        WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            }
+        } else {
+            w.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+        }
+    }
+
     // ---- live refresh ----------------------------------------------------------------------
 
     private void refresh() {
-        List<Gauge> visible = obd.visibleGauges();
-        StringBuilder keys = new StringBuilder();
-        for (Gauge g : visible) {
-            keys.append(g.key).append(',');
-        }
-        if (!keys.toString().equals(shownKeys)) {
-            shownKeys = keys.toString();
-            grid.removeAllViews();
-            tiles.clear();
-            for (Gauge g : visible) {
-                GaugeView v = new GaugeView(this, g);
-                tiles.add(v);
-                grid.addView(v);
-            }
-        }
-        boolean imperial = Prefs.imperial(this);
-        for (GaugeView v : tiles) {
-            v.update(obd.value(v.gauge()), imperial);
-        }
+        dashboard.tick(Prefs.imperial(this));
 
         String status = obd.status();
         if (!obd.isRunning() && !Prefs.demoMode(this)) {
             String name = Prefs.adapterName(this);
             status = name == null ? "Tap Connect to pick your OBD adapter"
-                    : "Not connected — adapter: " + name;
+                    : "Not connected — " + name;
         }
         statusView.setText(status);
         ObdManager.State s = obd.state();
-        statusView.setTextColor(s == ObdManager.State.LIVE ? 0xFF57CC99
-                : s == ObdManager.State.ERROR ? GaugeRenderer.COLOR_WARN : GaugeRenderer.COLOR_DIM);
+        boolean live = s == ObdManager.State.LIVE;
+        statusView.setTextColor(live ? GaugeRenderer.COLORS[2]
+                : s == ObdManager.State.ERROR ? GaugeRenderer.COLORS[3] : GaugeRenderer.COLOR_DIM);
         connectButton.setText(obd.isRunning() ? "Stop" : "Connect");
+
+        boolean showTop = !dashboard.isEditing()
+                && (!live || SystemClock.uptimeMillis() < barVisibleUntil);
+        topBar.setVisibility(showTop ? View.VISIBLE : View.GONE);
+    }
+
+    // ---- dashboard callbacks ---------------------------------------------------------------
+
+    @Override
+    public void onTap() {
+        boolean showing = SystemClock.uptimeMillis() < barVisibleUntil;
+        barVisibleUntil = showing ? 0 : SystemClock.uptimeMillis() + BAR_VISIBLE_MS;
+        refresh();
+    }
+
+    @Override
+    public void onEditChanged(boolean editing) {
+        editBar.setVisibility(editing ? View.VISIBLE : View.GONE);
+        barVisibleUntil = 0;
+        refresh();
+    }
+
+    @Override
+    public void onSelectionChanged(DashItem selected) {
+        float alpha = selected == null ? 0.35f : 1f;
+        styleButton.setAlpha(alpha);
+        removeButton.setAlpha(alpha);
+        // Color stays lit: with nothing selected it recolours every gauge.
+        colorButton.setAlpha(1f);
+
+        // Keep the toolbar out of the way: it sits in the half of the screen the selected
+        // gauge is not in.
+        boolean gaugeInTopHalf = selected != null && selected.y + selected.h / 2f < 0.5f;
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) editBar.getLayoutParams();
+        int gravity = (gaugeInTopHalf ? Gravity.BOTTOM : Gravity.TOP) | Gravity.CENTER_HORIZONTAL;
+        if (lp.gravity != gravity) {
+            lp.gravity = gravity;
+            lp.setMargins(dp(8), dp(14), dp(8), dp(14));
+            editBar.setLayoutParams(lp);
+        }
+    }
+
+    // ---- edit toolbar ----------------------------------------------------------------------
+
+    private void addGauge() {
+        List<String> onScreen = dashboard.keysOnScreen();
+        final List<Gauge> choices = new ArrayList<>();
+        for (Gauge g : Gauge.ALL) {
+            if (!onScreen.contains(g.key)) {
+                choices.add(g);
+            }
+        }
+        if (choices.isEmpty()) {
+            toast("Every gauge is already on the screen");
+            return;
+        }
+        String[] names = new String[choices.size()];
+        for (int i = 0; i < names.length; i++) {
+            Gauge g = choices.get(i);
+            boolean missing = obd.knowsSupport() && !obd.isSupported(g);
+            names[i] = g.label + (missing ? "  (not available on this car)" : "");
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Add a gauge")
+                .setItems(names, (d, which) -> dashboard.addGauge(choices.get(which)))
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void pickStyle() {
+        if (dashboard.selected() == null) {
+            toast("Tap a gauge first");
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Gauge style")
+                .setItems(GaugeRenderer.STYLE_NAMES,
+                        (d, which) -> dashboard.setSelectedStyle(which))
+                .show();
+    }
+
+    private void pickColor() {
+        final boolean all = dashboard.selected() == null;
+        new AlertDialog.Builder(this)
+                .setTitle(all ? "Color for every gauge" : "Gauge color")
+                .setItems(GaugeRenderer.COLOR_NAMES, (d, which) -> {
+                    if (all) {
+                        dashboard.setAllColors(GaugeRenderer.COLORS[which]);
+                    } else {
+                        dashboard.setSelectedColor(GaugeRenderer.COLORS[which]);
+                    }
+                })
+                .show();
+    }
+
+    private void confirmReset() {
+        new AlertDialog.Builder(this)
+                .setTitle("Reset this layout?")
+                .setMessage("Puts the gauges back in the automatic full-screen grid for this "
+                        + "screen orientation.")
+                .setPositiveButton("Reset", (d, w) -> dashboard.resetLayout())
+                .setNegativeButton("Cancel", null)
+                .show();
     }
 
     // ---- connecting ------------------------------------------------------------------------
@@ -222,6 +376,7 @@ public final class MainActivity extends Activity {
                 action.run();
             }
         } else {
+            userStopped = true;
             new AlertDialog.Builder(this)
                     .setTitle("Bluetooth permission needed")
                     .setMessage("Lola Gauges needs the \"Nearby devices\" permission to talk to "
@@ -293,20 +448,23 @@ public final class MainActivity extends Activity {
     // ---- menu ------------------------------------------------------------------------------
 
     private void showMenu(View anchor) {
+        barVisibleUntil = SystemClock.uptimeMillis() + 60000; // keep the bar up under the menu
         PopupMenu menu = new PopupMenu(this, anchor);
         menu.getMenu().add(0, 1, 0, "Choose OBD adapter");
-        menu.getMenu().add(0, 2, 1, "Choose gauges");
+        menu.getMenu().add(0, 2, 1, "Edit layout");
         menu.getMenu().add(0, 3, 2, Prefs.imperial(this)
                 ? "Switch to metric (°C, km/h)" : "Switch to US units (°F, mph)");
         menu.getMenu().add(0, 4, 3, Prefs.demoMode(this) ? "Turn demo mode off" : "Demo mode");
         menu.getMenu().add(0, 5, 4, "Android Auto setup");
+        menu.setOnDismissListener(m ->
+                barVisibleUntil = SystemClock.uptimeMillis() + BAR_VISIBLE_MS);
         menu.setOnMenuItemClickListener(item -> {
             switch (item.getItemId()) {
                 case 1:
                     chooseAdapter();
                     return true;
                 case 2:
-                    chooseGauges();
+                    dashboard.setEditing(true);
                     return true;
                 case 3:
                     Prefs.setImperial(this, !Prefs.imperial(this));
@@ -330,31 +488,6 @@ public final class MainActivity extends Activity {
         menu.show();
     }
 
-    private void chooseGauges() {
-        final List<Gauge> all = Gauge.ALL;
-        final Set<String> hidden = Prefs.hiddenGauges(this);
-        String[] names = new String[all.size()];
-        boolean[] checked = new boolean[all.size()];
-        for (int i = 0; i < names.length; i++) {
-            Gauge g = all.get(i);
-            boolean unavailable = obd.knowsSupport() && !obd.isSupported(g);
-            names[i] = g.label + (unavailable ? "  (not available on this car)" : "");
-            checked[i] = !hidden.contains(g.key);
-        }
-        new AlertDialog.Builder(this)
-                .setTitle("Gauges to show")
-                .setMultiChoiceItems(names, checked, (d, which, isChecked) -> {
-                    if (isChecked) {
-                        hidden.remove(all.get(which).key);
-                    } else {
-                        hidden.add(all.get(which).key);
-                    }
-                })
-                .setPositiveButton("Done", (d, w) -> Prefs.setHiddenGauges(this, hidden))
-                .setNegativeButton("Cancel", null)
-                .show();
-    }
-
     private void showAutoHelp() {
         new AlertDialog.Builder(this)
                 .setTitle("Android Auto setup")
@@ -375,6 +508,28 @@ public final class MainActivity extends Activity {
 
     // ---- small helpers ---------------------------------------------------------------------
 
+    private LinearLayout pill() {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(dp(10), dp(6), dp(6), dp(6));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xF014171B);
+        bg.setCornerRadius(dp(26));
+        bg.setStroke(dp(1), 0x26FFFFFF);
+        bar.setBackground(bg);
+        bar.setElevation(dp(8));
+        return bar;
+    }
+
+    private TextView barButton(String label, View.OnClickListener onClick) {
+        TextView t = text(label, 14, GaugeRenderer.COLOR_TEXT);
+        t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        t.setPadding(dp(13), dp(9), dp(13), dp(9));
+        t.setOnClickListener(onClick);
+        return t;
+    }
+
     private TextView text(String s, int sp, int color) {
         TextView t = new TextView(this);
         t.setText(s);
@@ -389,48 +544,5 @@ public final class MainActivity extends Activity {
 
     private void toast(String s) {
         Toast.makeText(this, s, Toast.LENGTH_LONG).show();
-    }
-
-    /** Lays square tiles out in as many columns as fit. */
-    static final class GaugeGrid extends ViewGroup {
-
-        private final int gap;
-        private final int minTile;
-
-        GaugeGrid(Context c) {
-            super(c);
-            float d = c.getResources().getDisplayMetrics().density;
-            gap = Math.round(10 * d);
-            minTile = Math.round(150 * d);
-        }
-
-        private int columns(int width) {
-            return Math.max(2, (width - gap) / (minTile + gap));
-        }
-
-        @Override
-        protected void onMeasure(int widthSpec, int heightSpec) {
-            int width = MeasureSpec.getSize(widthSpec);
-            int cols = columns(width);
-            int tile = (width - gap * (cols + 1)) / cols;
-            int rows = (getChildCount() + cols - 1) / cols;
-            int spec = MeasureSpec.makeMeasureSpec(tile, MeasureSpec.EXACTLY);
-            for (int i = 0; i < getChildCount(); i++) {
-                getChildAt(i).measure(spec, spec);
-            }
-            setMeasuredDimension(width, rows * (tile + gap) + gap);
-        }
-
-        @Override
-        protected void onLayout(boolean changed, int l, int t, int r, int b) {
-            int width = r - l;
-            int cols = columns(width);
-            int tile = (width - gap * (cols + 1)) / cols;
-            for (int i = 0; i < getChildCount(); i++) {
-                int x = gap + (i % cols) * (tile + gap);
-                int y = gap + (i / cols) * (tile + gap);
-                getChildAt(i).layout(x, y, x + tile, y + tile);
-            }
-        }
     }
 }

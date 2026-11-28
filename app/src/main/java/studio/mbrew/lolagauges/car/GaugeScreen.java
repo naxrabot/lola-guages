@@ -19,6 +19,7 @@ import androidx.lifecycle.LifecycleOwner;
 
 import java.util.List;
 
+import studio.mbrew.lolagauges.DashStore;
 import studio.mbrew.lolagauges.GaugeRenderer;
 import studio.mbrew.lolagauges.Prefs;
 import studio.mbrew.lolagauges.obd.Gauge;
@@ -77,7 +78,8 @@ public final class GaugeScreen extends Screen implements DefaultLifecycleObserve
                 Gauge g = gauges.get(i);
                 double value = obd.value(g);
                 CarIcon image = new CarIcon.Builder(IconCompat.createWithBitmap(
-                        renderer.toBitmap(IMAGE_PX, g, value, imperial))).build();
+                        renderer.toBitmap(IMAGE_PX, g, value, imperial,
+                                DashStore.colorFor(getCarContext(), g.key)))).build();
                 // The title must stay the same between refreshes, so the live number goes in
                 // the text line and in the image.
                 list.addItem(new GridItem.Builder()
@@ -88,7 +90,7 @@ public final class GaugeScreen extends Screen implements DefaultLifecycleObserve
             }
         }
         list.setNoItemsMessage(obd.isRunning()
-                ? "No gauges selected. Pick some in the phone app."
+                ? "No gauges on the dashboard. Add some in the phone app."
                 : "Open Lola Gauges on the phone and connect to the OBD adapter once.");
 
         return new GridTemplate.Builder()
