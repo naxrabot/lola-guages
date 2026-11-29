@@ -13,6 +13,15 @@ Live gauges for the Corolla from a Bluetooth ELM327 OBD-II adapter, on the phone
 - Android Auto: grid of dials, refreshed about once a second. Needs "Unknown sources" turned on
   in Android Auto's developer settings (menu > Android Auto setup explains how).
 
+## Read-only by design
+
+The app can only read from the car. Every command goes through `obd/CommandGuard` before it is
+written to the adapter, and only OBD-II service 01 ("show current data") requests plus eight
+fixed adapter-setup commands are allowed. Clearing codes (04), controlling systems (08),
+manufacturer diagnostics, custom headers and raw CAN messages are refused. `CommandGuardTest`
+runs on every build and stops the APK from being produced if a write-capable command could
+get through.
+
 ## Build
 
 Every push to `main` builds the APK with GitHub Actions and attaches it to a new entry on the
@@ -20,6 +29,7 @@ Releases page. Locally: `gradle assembleDebug` (JDK 17, Android SDK 35).
 
 ## Layout
 
+- `obd/CommandGuard` - the read-only allowlist
 - `obd/ElmSession` - ELM327 protocol (stream in, stream out; no Android code)
 - `obd/Gauge` - gauge list, PID decoding, unit conversion
 - `obd/ObdManager` - Bluetooth connection, polling loop, demo mode

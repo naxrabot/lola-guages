@@ -26,6 +26,9 @@ public final class ElmSession {
 
     /** Sends one command and returns the cleaned response lines (echo and noise removed). */
     public List<String> send(String cmd, long timeoutMs) throws IOException {
+        // Read-only safeguard: nothing reaches the adapter without passing this check, and
+        // this method is the only place in the app that writes to the adapter.
+        CommandGuard.check(cmd);
         // Drop anything left over from a previous command.
         while (in.available() > 0) {
             if (in.read() < 0) {

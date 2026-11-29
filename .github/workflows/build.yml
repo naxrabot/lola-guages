@@ -23,8 +23,9 @@ jobs:
         with:
           gradle-version: 8.11.1
 
-      - name: Build
-        run: gradle assembleDebug --no-daemon --stacktrace -PbuildNumber=${{ github.run_number }}
+      # The read-only safeguard tests run first; a failure stops the APK from being built.
+      - name: Test and build
+        run: gradle testDebugUnitTest assembleDebug --no-daemon --stacktrace -PbuildNumber=${{ github.run_number }}
 
       - name: Rename APK
         run: cp app/build/outputs/apk/debug/app-debug.apk LolaGauges-${{ github.run_number }}.apk

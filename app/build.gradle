@@ -49,4 +49,6 @@ dependencies {
     implementation 'androidx.car.app:app:1.4.0'
     // Keeps the Kotlin runtime pieces pulled in by AndroidX on one version.
     implementation platform('org.jetbrains.kotlin:kotlin-bom:1.9.24')
+
+    testImplementation 'junit:junit:4.13.2'
 }
