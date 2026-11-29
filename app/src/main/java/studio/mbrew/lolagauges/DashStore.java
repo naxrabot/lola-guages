@@ -148,11 +148,34 @@ public final class DashStore {
                 }
             }
         }
-        return GaugeRenderer.COLORS[0];
+        return Prefs.themeColor(c);
+    }
+
+    /** Applies a colour and/or style (null = leave alone) to every gauge in every layout. */
+    public static synchronized void restyleAll(Context c, Integer color, Integer style) {
+        ensureLoaded(c);
+        for (int o = 0; o < 2; o++) {
+            if (cache[o] == null) {
+                continue;
+            }
+            List<DashItem> items = new ArrayList<>();
+            for (DashItem i : cache[o]) {
+                DashItem copy = i.copy();
+                if (color != null) {
+                    copy.color = color;
+                }
+                if (style != null) {
+                    copy.style = style;
+                }
+                items.add(copy);
+            }
+            save(c, o == 1, items);
+        }
     }
 
     /** An even grid that fills the whole screen. */
-    public static List<DashItem> autoLayout(List<Gauge> gauges, boolean landscape) {
+    public static List<DashItem> autoLayout(List<Gauge> gauges, boolean landscape, int style,
+            int color) {
         List<DashItem> out = new ArrayList<>();
         int n = gauges.size();
         if (n == 0) {
@@ -170,7 +193,7 @@ public final class DashStore {
         float m = 0.008f;
         for (int i = 0; i < n; i++) {
             out.add(new DashItem(gauges.get(i).key, (i % cols) * cw + m, (i / cols) * ch + m,
-                    cw - 2 * m, ch - 2 * m, GaugeRenderer.STYLE_RING, GaugeRenderer.COLORS[0]));
+                    cw - 2 * m, ch - 2 * m, style, color));
         }
         return out;
     }

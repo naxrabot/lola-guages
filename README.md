@@ -9,6 +9,11 @@ Live gauges for the Corolla from a Bluetooth ELM327 OBD-II adapter, on the phone
 - Full-screen dashboard. Hold a gauge to edit: drag to move, drag the corner handle or pinch to
   resize, and change its style (ring, segments, bar, number) and color. Layouts are saved
   separately for landscape and portrait.
+- Edit toolbar: Size (type exact position and size as % of the screen), Layouts (premade
+  layouts: Driver, Minimal, Engine health, Bars, or the automatic grid), and Style/Color with
+  a choice of this gauge or all gauges.
+- Only gauges that are on screen are polled, readings that stop arriving turn to `--` instead
+  of freezing, and the status bar shows live readings per second.
 - Demo mode (menu) shows simulated data so the screens can be tried without the car.
 - Android Auto: grid of dials, refreshed about once a second. Needs "Unknown sources" turned on
   in Android Auto's developer settings (menu > Android Auto setup explains how).

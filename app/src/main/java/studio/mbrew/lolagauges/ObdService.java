@@ -11,6 +11,8 @@ import android.content.pm.ServiceInfo;
 import android.os.Build;
 import android.os.IBinder;
 
+import studio.mbrew.lolagauges.obd.ObdManager;
+
 /**
  * Keeps the app alive while it is connected to the adapter and the phone screen is off or
  * another app is in front. The connection itself lives in ObdManager.
@@ -18,6 +20,13 @@ import android.os.IBinder;
 public final class ObdService extends Service {
 
     private static final String CHANNEL = "obd_link";
+
+    private static volatile boolean running;
+
+    /** True while the phone app is holding the connection open. */
+    public static boolean isRunning() {
+        return running;
+    }
 
     public static void start(Context c) {
         try {
@@ -34,11 +43,15 @@ public final class ObdService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        running = true;
         NotificationManager nm = getSystemService(NotificationManager.class);
         nm.createNotificationChannel(new NotificationChannel(CHANNEL, "OBD connection",
                 NotificationManager.IMPORTANCE_LOW));
-        PendingIntent open = PendingIntent.getActivity(this, 0,
-                new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
+        // Reopen the existing screen instead of stacking a second copy on top of it.
+        Intent launch = new Intent(this, MainActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        PendingIntent open = PendingIntent.getActivity(this, 0, launch,
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         Notification n = new Notification.Builder(this, CHANNEL)
                 .setContentTitle("Lola Gauges")
                 .setContentText("Connected to the OBD adapter")
@@ -60,6 +73,22 @@ public final class ObdService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         return START_NOT_STICKY;
+    }
+
+    @Override
+    public void onDestroy() {
+        running = false;
+        super.onDestroy();
+    }
+
+    /** The app was swiped away: let go of the adapter unless the car screen is using it. */
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        ObdManager obd = ObdManager.get(this);
+        if (!obd.hasCarClient()) {
+            obd.stop();
+        }
+        stopSelf();
     }
 
     @Override

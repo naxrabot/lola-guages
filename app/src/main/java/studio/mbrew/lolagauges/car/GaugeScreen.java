@@ -15,12 +15,15 @@ import androidx.car.app.model.ItemList;
 import androidx.car.app.model.Template;
 import androidx.core.graphics.drawable.IconCompat;
 import androidx.lifecycle.DefaultLifecycleObserver;
+import androidx.lifecycle.Lifecycle;
 import androidx.lifecycle.LifecycleOwner;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import studio.mbrew.lolagauges.DashStore;
 import studio.mbrew.lolagauges.GaugeRenderer;
+import studio.mbrew.lolagauges.ObdService;
 import studio.mbrew.lolagauges.Prefs;
 import studio.mbrew.lolagauges.obd.Gauge;
 import studio.mbrew.lolagauges.obd.ObdManager;
@@ -37,6 +40,7 @@ public final class GaugeScreen extends Screen implements DefaultLifecycleObserve
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final GaugeRenderer renderer = new GaugeRenderer();
     private final ObdManager obd;
+    private boolean startedHere;
 
     private final Runnable tick = new Runnable() {
         @Override
@@ -55,13 +59,26 @@ public final class GaugeScreen extends Screen implements DefaultLifecycleObserve
     @Override
     public void onStart(@NonNull LifecycleOwner owner) {
         // Connect on our own if the phone app isn't already doing it.
-        obd.startIfIdle();
+        if (obd.startIfIdle()) {
+            startedHere = true;
+        }
+        handler.removeCallbacks(tick);
         handler.postDelayed(tick, REFRESH_MS);
     }
 
     @Override
     public void onStop(@NonNull LifecycleOwner owner) {
         handler.removeCallbacks(tick);
+        obd.setCarKeys(null); // stop polling for a screen nobody can see
+    }
+
+    @Override
+    public void onDestroy(@NonNull LifecycleOwner owner) {
+        // If the car screen opened the connection and the phone app is not using it, let go
+        // of the adapter when Android Auto closes.
+        if (startedHere && !ObdService.isRunning()) {
+            obd.stop();
+        }
     }
 
     @NonNull
@@ -72,10 +89,12 @@ public final class GaugeScreen extends Screen implements DefaultLifecycleObserve
         int limit = gridLimit();
 
         ItemList.Builder list = new ItemList.Builder();
+        List<String> shownKeys = new ArrayList<>();
         if (obd.isRunning()) {
             int count = Math.min(limit, gauges.size());
             for (int i = 0; i < count; i++) {
                 Gauge g = gauges.get(i);
+                shownKeys.add(g.key);
                 double value = obd.value(g);
                 CarIcon image = new CarIcon.Builder(IconCompat.createWithBitmap(
                         renderer.toBitmap(IMAGE_PX, g, value, imperial,
@@ -88,6 +107,9 @@ public final class GaugeScreen extends Screen implements DefaultLifecycleObserve
                         .setImage(image, GridItem.IMAGE_TYPE_LARGE)
                         .build());
             }
+        }
+        if (getLifecycle().getCurrentState().isAtLeast(Lifecycle.State.STARTED)) {
+            obd.setCarKeys(shownKeys); // only these are polled for the car screen
         }
         list.setNoItemsMessage(obd.isRunning()
                 ? "No gauges on the dashboard. Add some in the phone app."

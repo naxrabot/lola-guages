@@ -159,7 +159,8 @@ public final class Gauge {
             return Double.NaN;
         }
         // 7.107 * km/h / (g/s) gives US mpg; 0.425144 converts mpg to km/L.
-        return 7.107 * speedKmh / mafGs * 0.425144;
+        // Capped at 99.9 mpg so coasting with the fuel cut does not show a silly number.
+        return Math.min(99.9, 7.107 * speedKmh / mafGs) * 0.425144;
     }
 
     // ---- display helpers -------------------------------------------------------------------

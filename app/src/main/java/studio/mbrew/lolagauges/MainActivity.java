@@ -16,6 +16,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.Settings;
+import android.text.InputType;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -24,7 +25,9 @@ import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.PopupMenu;
 import android.widget.TextView;
@@ -32,6 +35,7 @@ import android.widget.Toast;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 
 import studio.mbrew.lolagauges.obd.Gauge;
@@ -54,11 +58,13 @@ public final class MainActivity extends Activity implements DashboardView.Listen
     private DashboardView dashboard;
     private LinearLayout topBar;
     private LinearLayout editBar;
+    private HorizontalScrollView editScroll;
     private TextView statusView;
     private TextView connectButton;
     private TextView styleButton;
     private TextView colorButton;
     private TextView removeButton;
+    private TextView sizeButton;
     private long barVisibleUntil;
     private Runnable afterPermission;
 
@@ -111,30 +117,41 @@ public final class MainActivity extends Activity implements DashboardView.Listen
         topLp.setMargins(dp(12), dp(14), dp(12), 0);
         root.addView(topBar, topLp);
 
-        // Edit toolbar.
-        editBar = pill();
+        // Edit toolbar. It scrolls sideways if the screen is too narrow for every button.
+        editBar = new LinearLayout(this);
+        editBar.setOrientation(LinearLayout.HORIZONTAL);
+        editBar.setGravity(Gravity.CENTER_VERTICAL);
         editBar.addView(barButton("Add", v -> addGauge()));
         styleButton = barButton("Style", v -> pickStyle());
         colorButton = barButton("Color", v -> pickColor());
+        sizeButton = barButton("Size", v -> editBounds());
         removeButton = barButton("Remove", v -> dashboard.removeSelected());
         editBar.addView(styleButton);
         editBar.addView(colorButton);
+        editBar.addView(sizeButton);
         editBar.addView(removeButton);
-        editBar.addView(barButton("Reset", v -> confirmReset()));
+        editBar.addView(barButton("Layouts", v -> pickPreset()));
         TextView done = barButton("Done", v -> dashboard.setEditing(false));
         done.setTextColor(GaugeRenderer.COLORS[2]);
         editBar.addView(done);
         for (int i = 0; i < editBar.getChildCount(); i++) {
-            // Six buttons have to fit across a phone held upright.
             editBar.getChildAt(i).setPadding(dp(10), dp(9), dp(10), dp(9));
             ((TextView) editBar.getChildAt(i)).setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         }
-        editBar.setVisibility(View.GONE);
+        editScroll = new HorizontalScrollView(this);
+        editScroll.setHorizontalScrollBarEnabled(false);
+        editScroll.setPadding(dp(8), dp(6), dp(8), dp(6));
+        editScroll.setClipToPadding(false);
+        LinearLayout pillLook = pill();
+        editScroll.setBackground(pillLook.getBackground());
+        editScroll.setElevation(dp(8));
+        editScroll.addView(editBar);
+        editScroll.setVisibility(View.GONE);
         FrameLayout.LayoutParams editLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-        editLp.setMargins(dp(8), dp(14), dp(8), 0);
-        root.addView(editBar, editLp);
+        editLp.setMargins(dp(8), dp(14), dp(8), dp(14));
+        root.addView(editScroll, editLp);
 
         setContentView(root);
         goFullScreen();
@@ -161,6 +178,7 @@ public final class MainActivity extends Activity implements DashboardView.Listen
     protected void onPause() {
         super.onPause();
         handler.removeCallbacks(tick);
+        obd.setPhoneKeys(null); // the phone screen is no longer showing anything
     }
 
     @Override
@@ -208,9 +226,13 @@ public final class MainActivity extends Activity implements DashboardView.Listen
             status = name == null ? "Tap Connect to pick your OBD adapter"
                     : "Not connected — " + name;
         }
-        statusView.setText(status);
         ObdManager.State s = obd.state();
         boolean live = s == ObdManager.State.LIVE;
+        float rate = obd.readingsPerSecond();
+        if (live && rate > 0f) {
+            status = String.format(Locale.US, "Live \u00B7 %.0f readings/s", rate);
+        }
+        statusView.setText(status);
         statusView.setTextColor(live ? GaugeRenderer.COLORS[2]
                 : s == ObdManager.State.ERROR ? GaugeRenderer.COLORS[3] : GaugeRenderer.COLOR_DIM);
         connectButton.setText(obd.isRunning() ? "Stop" : "Connect");
@@ -231,28 +253,26 @@ public final class MainActivity extends Activity implements DashboardView.Listen
 
     @Override
     public void onEditChanged(boolean editing) {
-        editBar.setVisibility(editing ? View.VISIBLE : View.GONE);
+        editScroll.setVisibility(editing ? View.VISIBLE : View.GONE);
         barVisibleUntil = 0;
         refresh();
     }
 
     @Override
     public void onSelectionChanged(DashItem selected) {
+        // Size and Remove need a gauge. Style and Color also work on every gauge at once.
         float alpha = selected == null ? 0.35f : 1f;
-        styleButton.setAlpha(alpha);
+        sizeButton.setAlpha(alpha);
         removeButton.setAlpha(alpha);
-        // Color stays lit: with nothing selected it recolours every gauge.
-        colorButton.setAlpha(1f);
 
         // Keep the toolbar out of the way: it sits in the half of the screen the selected
         // gauge is not in.
         boolean gaugeInTopHalf = selected != null && selected.y + selected.h / 2f < 0.5f;
-        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) editBar.getLayoutParams();
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) editScroll.getLayoutParams();
         int gravity = (gaugeInTopHalf ? Gravity.BOTTOM : Gravity.TOP) | Gravity.CENTER_HORIZONTAL;
         if (lp.gravity != gravity) {
             lp.gravity = gravity;
-            lp.setMargins(dp(8), dp(14), dp(8), dp(14));
-            editBar.setLayoutParams(lp);
+            editScroll.setLayoutParams(lp);
         }
     }
 
@@ -284,39 +304,112 @@ public final class MainActivity extends Activity implements DashboardView.Listen
     }
 
     private void pickStyle() {
-        if (dashboard.selected() == null) {
-            toast("Tap a gauge first");
-            return;
-        }
         new AlertDialog.Builder(this)
                 .setTitle("Gauge style")
-                .setItems(GaugeRenderer.STYLE_NAMES,
-                        (d, which) -> dashboard.setSelectedStyle(which))
+                .setItems(GaugeRenderer.STYLE_NAMES, (d, which) -> askScope("style",
+                        () -> dashboard.setSelectedStyle(which),
+                        () -> dashboard.setAllStyles(which)))
                 .show();
     }
 
     private void pickColor() {
-        final boolean all = dashboard.selected() == null;
         new AlertDialog.Builder(this)
-                .setTitle(all ? "Color for every gauge" : "Gauge color")
-                .setItems(GaugeRenderer.COLOR_NAMES, (d, which) -> {
-                    if (all) {
-                        dashboard.setAllColors(GaugeRenderer.COLORS[which]);
-                    } else {
-                        dashboard.setSelectedColor(GaugeRenderer.COLORS[which]);
-                    }
-                })
+                .setTitle("Gauge color")
+                .setItems(GaugeRenderer.COLOR_NAMES, (d, which) -> askScope("color",
+                        () -> dashboard.setSelectedColor(GaugeRenderer.COLORS[which]),
+                        () -> dashboard.setAllColors(GaugeRenderer.COLORS[which])))
                 .show();
     }
 
-    private void confirmReset() {
+    /** After picking a style or colour: just the selected gauge, or every gauge? */
+    private void askScope(String what, Runnable one, Runnable all) {
+        if (dashboard.selected() == null) {
+            all.run();
+            toast("Applied to every gauge. Tap a gauge first to change only that one.");
+            return;
+        }
         new AlertDialog.Builder(this)
-                .setTitle("Reset this layout?")
-                .setMessage("Puts the gauges back in the automatic full-screen grid for this "
-                        + "screen orientation.")
-                .setPositiveButton("Reset", (d, w) -> dashboard.resetLayout())
+                .setTitle("Apply this " + what + " to\u2026")
+                .setItems(new String[] {"This gauge only", "All gauges (both orientations)"},
+                        (d, which) -> (which == 0 ? one : all).run())
+                .show();
+    }
+
+    private void pickPreset() {
+        String[] rows = new String[Presets.NAMES.length];
+        for (int i = 0; i < rows.length; i++) {
+            rows[i] = Presets.NAMES[i] + "\n" + Presets.DESCRIPTIONS[i];
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Premade layouts")
+                .setItems(rows, (d, which) -> new AlertDialog.Builder(this)
+                        .setTitle("Use \"" + Presets.NAMES[which] + "\"?")
+                        .setMessage("This replaces the current layout for this screen "
+                                + "orientation. The other orientation is not changed.")
+                        .setPositiveButton("Use it", (d2, w) -> dashboard.applyPreset(which))
+                        .setNegativeButton("Cancel", null)
+                        .show())
                 .setNegativeButton("Cancel", null)
                 .show();
+    }
+
+    /** Type exact position and size, as a percentage of the screen. */
+    private void editBounds() {
+        final DashItem item = dashboard.selected();
+        if (item == null) {
+            toast("Tap a gauge first");
+            return;
+        }
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(24), dp(8), dp(24), 0);
+        final EditText left = numberRow(form, "Left edge (% of screen width)", item.x);
+        final EditText top = numberRow(form, "Top edge (% of screen height)", item.y);
+        final EditText width = numberRow(form, "Width (% of screen width)", item.w);
+        final EditText height = numberRow(form, "Height (% of screen height)", item.h);
+        new AlertDialog.Builder(this)
+                .setTitle(item.gauge.label + ": position and size")
+                .setView(form)
+                .setPositiveButton("Apply", (d, w) -> {
+                    float x = percent(left, item.x);
+                    float y = percent(top, item.y);
+                    float wd = percent(width, item.w);
+                    float ht = percent(height, item.h);
+                    dashboard.setSelectedBounds(x, y, wd, ht);
+                    DashItem now = dashboard.selected();
+                    if (now != null && (Math.abs(now.x - x) > 0.002f
+                            || Math.abs(now.y - y) > 0.002f || Math.abs(now.w - wd) > 0.002f
+                            || Math.abs(now.h - ht) > 0.002f)) {
+                        toast("Adjusted to keep the gauge on screen and large enough to read");
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private EditText numberRow(LinearLayout form, String label, float fraction) {
+        TextView caption = text(label, 13, GaugeRenderer.COLOR_DIM);
+        caption.setPadding(0, dp(10), 0, 0);
+        form.addView(caption);
+        EditText field = new EditText(this);
+        field.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        field.setText(String.format(Locale.US, "%.1f", fraction * 100f));
+        field.setSelectAllOnFocus(true);
+        form.addView(field);
+        return field;
+    }
+
+    /** Reads a 0-100 field as a 0-1 fraction; keeps the old value if it is not a number. */
+    private static float percent(EditText field, float fallback) {
+        try {
+            float v = Float.parseFloat(field.getText().toString().trim().replace(',', '.'));
+            if (Float.isNaN(v) || Float.isInfinite(v)) {
+                return fallback;
+            }
+            return Math.max(0f, Math.min(100f, v)) / 100f;
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
     }
 
     // ---- connecting ------------------------------------------------------------------------
@@ -452,6 +545,7 @@ public final class MainActivity extends Activity implements DashboardView.Listen
         PopupMenu menu = new PopupMenu(this, anchor);
         menu.getMenu().add(0, 1, 0, "Choose OBD adapter");
         menu.getMenu().add(0, 2, 1, "Edit layout");
+        menu.getMenu().add(0, 6, 1, "Premade layouts");
         menu.getMenu().add(0, 3, 2, Prefs.imperial(this)
                 ? "Switch to metric (°C, km/h)" : "Switch to US units (°F, mph)");
         menu.getMenu().add(0, 4, 3, Prefs.demoMode(this) ? "Turn demo mode off" : "Demo mode");
@@ -480,6 +574,10 @@ public final class MainActivity extends Activity implements DashboardView.Listen
                     return true;
                 case 5:
                     showAutoHelp();
+                    return true;
+                case 6:
+                    dashboard.setEditing(true);
+                    pickPreset();
                     return true;
                 default:
                     return false;

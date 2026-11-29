@@ -97,7 +97,11 @@ public final class DashboardView extends View {
             @Override
             public boolean onSingleTapUp(MotionEvent e) {
                 if (editing) {
-                    select(itemAt(e.getX(), e.getY()));
+                    boolean onSelectedHandle = selected != null
+                            && onHandle(selected, e.getX(), e.getY());
+                    if (!onSelectedHandle) {
+                        select(itemAt(e.getX(), e.getY()));
+                    }
                 } else if (listener != null) {
                     listener.onTap();
                 }
@@ -156,24 +160,31 @@ public final class DashboardView extends View {
         } else {
             auto = true;
             autoSignature = "";
-            rebuildAutoIfNeeded();
+            rebuildAuto(true);
         }
         select(null);
         invalidate();
     }
 
-    private void rebuildAutoIfNeeded() {
-        if (!auto || editing || getWidth() == 0) {
+    /**
+     * Rebuilds the automatic grid when the gauges the car offers (or the theme) changed. While
+     * editing it is left alone so nothing jumps under the finger, unless forced.
+     */
+    private void rebuildAuto(boolean force) {
+        if (!auto || getWidth() == 0 || (editing && !force)) {
             return;
         }
         List<Gauge> gauges = obd.defaultGauges();
+        int style = Prefs.themeStyle(getContext());
+        int color = Prefs.themeColor(getContext());
         StringBuilder sig = new StringBuilder(landscape() ? "L" : "P");
+        sig.append(style).append('/').append(color).append('/');
         for (Gauge g : gauges) {
             sig.append(g.key).append(',');
         }
-        if (!sig.toString().equals(autoSignature)) {
+        if (force || !sig.toString().equals(autoSignature)) {
             autoSignature = sig.toString();
-            items = DashStore.autoLayout(gauges, landscape());
+            items = DashStore.autoLayout(gauges, landscape(), style, color);
         }
     }
 
@@ -185,7 +196,9 @@ public final class DashboardView extends View {
     /** Called about ten times a second by the activity. */
     public void tick(boolean imperial) {
         this.imperial = imperial;
-        rebuildAutoIfNeeded();
+        rebuildAuto(false);
+        // Tell the connection which gauges are on screen, so only those are polled.
+        obd.setPhoneKeys(keysOnScreen());
         invalidate();
     }
 
@@ -207,9 +220,7 @@ public final class DashboardView extends View {
         mode = MODE_NONE;
         if (!on) {
             select(null);
-            if (auto) {
-                autoSignature = "";
-            }
+            autoSignature = ""; // lets the automatic grid catch up with the car
         }
         if (listener != null) {
             listener.onEditChanged(on);
@@ -229,7 +240,7 @@ public final class DashboardView extends View {
         float w = Math.max(minW(), landscape() ? 0.22f : 0.46f);
         float h = Math.max(minH(), landscape() ? 0.46f : 0.22f);
         DashItem item = new DashItem(g.key, (1f - w) / 2f, (1f - h) / 2f, w, h,
-                GaugeRenderer.STYLE_RING, GaugeRenderer.COLORS[0]);
+                Prefs.themeStyle(getContext()), Prefs.themeColor(getContext()));
         items.add(item);
         save();
         select(item);
@@ -261,20 +272,65 @@ public final class DashboardView extends View {
         }
     }
 
+    /** Themes every gauge, in both the landscape and the portrait layout. */
     public void setAllColors(int color) {
+        Prefs.setThemeColor(getContext(), color);
+        DashStore.restyleAll(getContext(), color, null);
         for (DashItem i : items) {
             i.color = color;
         }
-        save();
+        if (!auto) {
+            save();
+        }
         invalidate();
     }
 
-    public void resetLayout() {
-        DashStore.clear(getContext(), landscape());
-        boolean wasEditing = editing;
-        editing = false;
-        reload();
-        editing = wasEditing;
+    /** Same, for the gauge style. */
+    public void setAllStyles(int style) {
+        Prefs.setThemeStyle(getContext(), style);
+        DashStore.restyleAll(getContext(), null, style);
+        for (DashItem i : items) {
+            i.style = style;
+        }
+        if (!auto) {
+            save();
+        }
+        invalidate();
+    }
+
+    /**
+     * Places the selected gauge by numbers. All four are fractions of the screen (0..1) and
+     * are pulled back inside the screen and above the minimum size if needed.
+     */
+    public void setSelectedBounds(float x, float y, float w, float h) {
+        if (selected == null) {
+            return;
+        }
+        selected.w = clamp(w, minW(), 1f);
+        selected.h = clamp(h, minH(), 1f);
+        selected.x = clamp(x, 0f, 1f - selected.w);
+        selected.y = clamp(y, 0f, 1f - selected.h);
+        save();
+        if (listener != null) {
+            listener.onSelectionChanged(selected);
+        }
+        invalidate();
+    }
+
+    /** Switches this orientation to a premade layout (0 = the automatic grid). */
+    public void applyPreset(int which) {
+        List<DashItem> preset = Presets.build(which, landscape(), obd,
+                Prefs.themeColor(getContext()));
+        select(null);
+        if (preset == null) {
+            DashStore.clear(getContext(), landscape());
+            auto = true;
+            rebuildAuto(true);
+        } else {
+            items = preset;
+            save();
+        }
+        invalidate();
     }
 
     private void select(DashItem item) {
@@ -296,11 +352,11 @@ public final class DashboardView extends View {
     // ---- touch -----------------------------------------------------------------------------
 
     private float minW() {
-        return Math.min(1f, 84 * density / Math.max(1, getWidth()));
+        return Math.min(1f, 60 * density / Math.max(1, getWidth()));
     }
 
     private float minH() {
-        return Math.min(1f, 84 * density / Math.max(1, getHeight()));
+        return Math.min(1f, 60 * density / Math.max(1, getHeight()));
     }
 
     private static float clamp(float v, float lo, float hi) {
@@ -414,10 +470,12 @@ public final class DashboardView extends View {
     protected void onDraw(Canvas canvas) {
         boolean animating = false;
         boolean filter = !editing && obd.knowsSupport();
+        int drawn = 0;
         for (DashItem i : items) {
             if (i.gauge == null || (filter && !obd.isSupported(i.gauge))) {
                 continue;
             }
+            drawn++;
             toRect(i);
             if (editing) {
                 float r = 14 * density;
@@ -462,12 +520,13 @@ public final class DashboardView extends View {
                 canvas.drawLine(hx - a, hy + a, hx + a, hy - a, paint);
             }
         }
-        if (items.isEmpty()) {
+        if (drawn == 0) {
             paint.setStyle(Paint.Style.FILL);
             paint.setTextAlign(Paint.Align.CENTER);
             paint.setColor(GaugeRenderer.COLOR_DIM);
             paint.setTextSize(16 * density);
-            canvas.drawText(editing ? "Tap Add to place a gauge" : "Hold the screen to edit",
+            canvas.drawText(editing ? "Tap Add to place a gauge"
+                            : "No gauges to show \u2014 hold the screen to edit",
                     getWidth() / 2f, getHeight() / 2f, paint);
             paint.setTextAlign(Paint.Align.LEFT);
         }
