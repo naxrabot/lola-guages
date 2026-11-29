@@ -155,11 +155,11 @@ public final class GaugeRenderer {
     private void valueFont(Theme th) {
         paint.setTypeface(font(th.valueFont, th.valueFontStyle));
         paint.setTextSkewX(th.skew);
-        paint.setLetterSpacing(th.dial == Theme.DIAL_NEON ? -0.02f : 0f);
+        paint.setLetterSpacing("sans-serif-light".equals(th.valueFont) ? -0.02f : 0f);
     }
 
     private void labelFont(Theme th, float spacing) {
-        paint.setTypeface(font(th.labelFont, th.dial == Theme.DIAL_NEON ? 0 : 1));
+        paint.setTypeface(font(th.labelFont, "sans-serif-medium".equals(th.labelFont) ? 0 : 1));
         paint.setTextSkewX(0f);
         paint.setLetterSpacing(spacing);
     }
@@ -270,6 +270,65 @@ public final class GaugeRenderer {
                     }
                 }
                 break;
+            case Theme.BG_SUNSET: {
+                float horizon = h * 0.62f;
+                float sunR = u * 0.22f;
+                // Striped sun sitting on the horizon.
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(0xFFFFFFFF);
+                // Kept dim so numbers in front of it stay easy to read.
+                paint.setShader(new LinearGradient(0, horizon - sunR, 0, horizon,
+                        mix(0xFFFFD64A, th.bgTop, 0.45f), mix(0xFFFF3D9A, th.bgBottom, 0.45f),
+                        Shader.TileMode.CLAMP));
+                c.drawCircle(w / 2f, horizon, sunR, paint);
+                paint.setShader(null);
+                for (int i = 0; i < 5; i++) {
+                    float y = horizon - sunR * (0.50f - i * 0.10f);
+                    fill(mix(th.bgTop, th.bgBottom, y / h));
+                    c.drawRect(w / 2f - sunR, y, w / 2f + sunR, y + sunR * (0.018f + 0.012f * i),
+                            paint);
+                }
+                // Ground with a grid rolling towards the viewer.
+                fill(0xFF12031F);
+                c.drawRect(0, horizon, w, h, paint);
+                stroke(alpha(0xFFFF2BD6, 0x66), u * 0.003f, Paint.Cap.BUTT);
+                for (int k = -14; k <= 14; k++) {
+                    c.drawLine(w / 2f + k * w * 0.028f, horizon, w / 2f + k * w * 0.20f, h,
+                            paint);
+                }
+                float phase = (t % 2500L) / 2500f;
+                for (int i = 0; i < 10; i++) {
+                    float p = (float) Math.pow((i + phase) / 10f, 2.2);
+                    c.drawLine(0, horizon + p * (h - horizon), w, horizon + p * (h - horizon),
+                            paint);
+                }
+                stroke(0xFF21E6F5, u * 0.004f, Paint.Cap.BUTT);
+                c.drawLine(0, horizon, w, horizon, paint);
+                break;
+            }
+            case Theme.BG_BLUEPRINT: {
+                float grid = u / 36f;
+                for (int i = 0; i * grid < w; i++) {
+                    stroke(alpha(0xFFFFFFFF, i % 6 == 0 ? 0x2A : 0x12), u * 0.0015f,
+                            Paint.Cap.BUTT);
+                    c.drawLine(i * grid, 0, i * grid, h, paint);
+                }
+                for (int i = 0; i * grid < h; i++) {
+                    stroke(alpha(0xFFFFFFFF, i % 6 == 0 ? 0x2A : 0x12), u * 0.0015f,
+                            Paint.Cap.BUTT);
+                    c.drawLine(0, i * grid, w, i * grid, paint);
+                }
+                break;
+            }
+            case Theme.BG_STARS:
+                for (int i = 0; i < 110; i++) {
+                    float twinkle = (float) Math.abs(Math.sin(t * 0.0018 + i * 2.1));
+                    int tint = i % 9 == 0 ? 0xFFFFD9A8 : i % 7 == 0 ? 0xFFA8C8FF : 0xFFFFFFFF;
+                    fill(alpha(tint, (int) (70 + 170 * twinkle)));
+                    c.drawCircle(hash(i * 5 + 1) * w, hash(i * 5 + 2) * h,
+                            u * (0.0012f + 0.0026f * hash(i * 5 + 3)), paint);
+                }
+                break;
             default:
                 break;
         }
@@ -324,8 +383,19 @@ public final class GaugeRenderer {
                             g.toDisplay(g.min, imperial), g.toDisplay(g.max, imperial));
                     break;
                 case Theme.DIAL_CAT:
+                case Theme.DIAL_BEAR:
                     dialCat(c, cx, cy, size, th, frac, has, warn, lit, value, unit, label,
-                            t + (g.pid & 0xFF) * 397L);
+                            t + (g.pid & 0xFF) * 397L, th.dial == Theme.DIAL_BEAR);
+                    break;
+                case Theme.DIAL_OUTRUN:
+                    dialOutrun(c, cx, cy, size, th, frac, has, warn, lit, value, unit, label);
+                    break;
+                case Theme.DIAL_BLUEPRINT:
+                    dialBlueprint(c, b, cx, cy, size, th, frac, has, warn, lit, value, unit,
+                            label);
+                    break;
+                case Theme.DIAL_ORBIT:
+                    dialOrbit(c, cx, cy, size, th, frac, has, warn, lit, value, unit, label);
                     break;
                 case Theme.DIAL_CANDY:
                     dialCandy(c, cx, cy, size, th, frac, has, warn, lit, value, unit, label,
@@ -614,13 +684,25 @@ public final class GaugeRenderer {
 
     private void dialCat(Canvas c, float cx, float cy, float size, Theme th, float frac,
             boolean has, boolean warn, int lit, String value, String unit, String label,
-            long t) {
+            long t, boolean bear) {
         cy += size * 0.065f;
         float r = size * 0.34f;
-        int line = 0xFFEBA9BF;
+        int line = bear ? 0xFFC89B6D : 0xFFEBA9BF;
         int ink = th.text;
         // Ears poke out behind the ring.
         for (int side = -1; side <= 1; side += 2) {
+            if (bear) {
+                // Round ears.
+                float ex = px(cx, r * 1.04f, -90f + side * 42f);
+                float ey = py(cy, r * 1.04f, -90f + side * 42f);
+                fill(0xFFFFFFFF);
+                c.drawCircle(ex, ey, r * 0.30f, paint);
+                stroke(line, size * 0.016f, Paint.Cap.ROUND);
+                c.drawCircle(ex, ey, r * 0.30f, paint);
+                fill(mix(lit, 0xFFFFFFFF, 0.45f));
+                c.drawCircle(ex, ey, r * 0.15f, paint);
+                continue;
+            }
             float a0 = -90f + side * 14f;
             float a1 = -90f + side * 47f;
             float tip = -90f + side * 33f;
@@ -691,12 +773,17 @@ public final class GaugeRenderer {
             }
         }
         float noseY = cy - r * 0.20f;
+        if (bear) {
+            fill(mix(lit, 0xFFFFFFFF, 0.80f));
+            box.set(cx - r * 0.24f, noseY - r * 0.10f, cx + r * 0.24f, noseY + r * 0.18f);
+            c.drawOval(box, paint);
+        }
         path.reset();
         path.moveTo(cx - r * 0.05f, noseY - r * 0.03f);
         path.lineTo(cx + r * 0.05f, noseY - r * 0.03f);
         path.lineTo(cx, noseY + r * 0.035f);
         path.close();
-        fill(lit);
+        fill(bear ? ink : lit);
         c.drawPath(path, paint);
         stroke(ink, size * 0.009f, Paint.Cap.ROUND);
         box.set(cx - r * 0.11f, noseY - r * 0.02f, cx, noseY + r * 0.11f);
@@ -704,7 +791,7 @@ public final class GaugeRenderer {
         box.set(cx, noseY - r * 0.02f, cx + r * 0.11f, noseY + r * 0.11f);
         c.drawArc(box, 0f, 180f, false, paint);
         stroke(0xFFD9A7B8, size * 0.006f, Paint.Cap.ROUND);
-        for (int side = -1; side <= 1; side += 2) {
+        for (int side = bear ? 3 : -1; side <= 1; side += 2) { // bears have no whiskers
             float wx = cx + side * r * 0.50f;
             c.drawLine(wx, noseY - r * 0.01f, wx + side * r * 0.26f, noseY - r * 0.06f, paint);
             c.drawLine(wx, noseY + r * 0.05f, wx + side * r * 0.26f, noseY + r * 0.07f, paint);
@@ -776,6 +863,148 @@ public final class GaugeRenderer {
         path.close();
         fill(color);
         c.drawPath(path, paint);
+    }
+
+    // -- Outrun --
+
+    private void dialOutrun(Canvas c, float cx, float cy, float size, Theme th, float frac,
+            boolean has, boolean warn, int lit, String value, String unit, String label) {
+        int cyan = 0xFF21E6F5;
+        cy += size * 0.02f;
+        float r = size / 2f - size * 0.12f;
+        setArc(cx, cy, r + size * 0.05f);
+        stroke(cyan, size * 0.007f, Paint.Cap.ROUND);
+        c.drawArc(arc, START, SWEEP, false, paint);
+        setArc(cx, cy, r);
+        stroke(th.track, size * 0.03f, Paint.Cap.ROUND);
+        c.drawArc(arc, START, SWEEP, false, paint);
+        if (has) {
+            float sweep = Math.max(0.5f, SWEEP * frac);
+            float w = size * 0.04f;
+            glowArc(c, sweep, w, lit);
+            // A cyan ghost just off to the side, like a misregistered print.
+            c.save();
+            c.translate(-size * 0.009f, size * 0.004f);
+            stroke(cyan, w, Paint.Cap.ROUND);
+            c.drawArc(arc, START, sweep, false, paint);
+            c.restore();
+            stroke(lit, w, Paint.Cap.ROUND);
+            c.drawArc(arc, START, sweep, false, paint);
+            fill(0xFFFFFFFF);
+            c.drawCircle(px(cx, r, START + sweep), py(cy, r, START + sweep), size * 0.012f,
+                    paint);
+        }
+        paint.setStyle(Paint.Style.FILL);
+        paint.setTextAlign(Paint.Align.CENTER);
+        valueFont(th);
+        paint.setColor(cyan);
+        float vs = fit(value, size * 0.26f, r * 1.4f);
+        c.drawText(value, cx - size * 0.009f, cy + vs * 0.34f + size * 0.005f, paint);
+        centerText(c, cx, cy, r, size, th, value, unit, label,
+                warn ? th.warn : (has ? th.text : th.dim), size * 0.26f, cy, cy + r * 0.52f,
+                cy + r * 0.95f, has ? lit : th.dim);
+    }
+
+    // -- Blueprint --
+
+    private void dialBlueprint(Canvas c, RectF b, float cx, float cy, float size, Theme th,
+            float frac, boolean has, boolean warn, int lit, String value, String unit,
+            String label) {
+        int ink = th.text;
+        float r = size / 2f - size * 0.11f;
+        float inner = r - size * 0.06f;
+        stroke(alpha(ink, 0xB0), size * 0.004f, Paint.Cap.BUTT);
+        c.drawCircle(cx, cy, r, paint);
+        c.drawCircle(cx, cy, inner, paint);
+        // Centre marks outside the dial, as on a drawing.
+        for (int k = 0; k < 4; k++) {
+            float a = 90f * k;
+            c.drawLine(px(cx, r * 1.04f, a), py(cy, r * 1.04f, a), px(cx, r * 1.16f, a),
+                    py(cy, r * 1.16f, a), paint);
+        }
+        for (int k = 0; k <= 27; k++) {
+            float a = START + SWEEP * k / 27f;
+            float from = k % 3 == 0 ? inner - size * 0.035f : inner;
+            c.drawLine(px(cx, from, a), py(cy, from, a), px(cx, r, a), py(cy, r, a), paint);
+        }
+        // Corner brackets around the whole gauge.
+        float half = size * 0.48f;
+        float len = size * 0.06f;
+        for (int sx = -1; sx <= 1; sx += 2) {
+            for (int sy = -1; sy <= 1; sy += 2) {
+                float x = cx + sx * half;
+                float y = cy + sy * half;
+                c.drawLine(x, y, x - sx * len, y, paint);
+                c.drawLine(x, y, x, y - sy * len, paint);
+            }
+        }
+        if (has) {
+            float sweep = Math.max(0.5f, SWEEP * frac);
+            setArc(cx, cy, (r + inner) / 2f);
+            stroke(lit, size * 0.045f, Paint.Cap.BUTT);
+            c.drawArc(arc, START, sweep, false, paint);
+            // Pointer on the scale.
+            float a = START + sweep;
+            c.save();
+            c.rotate(a, cx, cy);
+            path.reset();
+            path.moveTo(cx + r + size * 0.012f, cy);
+            path.lineTo(cx + r + size * 0.06f, cy - size * 0.022f);
+            path.lineTo(cx + r + size * 0.06f, cy + size * 0.022f);
+            path.close();
+            fill(lit);
+            c.drawPath(path, paint);
+            c.restore();
+        }
+        centerText(c, cx, cy, inner, size, th, value, unit, label,
+                warn ? th.warn : (has ? th.text : th.dim), size * 0.20f, cy - inner * 0.10f,
+                cy + inner * 0.40f, cy + inner * 0.74f, th.dim);
+    }
+
+    // -- Orbit --
+
+    private void dialOrbit(Canvas c, float cx, float cy, float size, Theme th, float frac,
+            boolean has, boolean warn, int lit, String value, String unit, String label) {
+        cy += size * 0.02f;
+        float r = size / 2f - size * 0.13f;
+        // Soft planet glow behind the number.
+        for (int i = 3; i >= 1; i--) {
+            fill(alpha(lit, 0x0D));
+            c.drawCircle(cx, cy, r * (0.42f + 0.14f * i), paint);
+        }
+        // A tilted outer ring for depth.
+        c.save();
+        c.rotate(-18f, cx, cy);
+        box.set(cx - r * 1.24f, cy - r * 0.36f, cx + r * 1.24f, cy + r * 0.36f);
+        stroke(alpha(th.text, 0x30), size * 0.005f, Paint.Cap.BUTT);
+        c.drawOval(box, paint);
+        c.restore();
+        // Dotted orbit.
+        fill(alpha(th.text, 0x55));
+        for (int k = 0; k <= 60; k++) {
+            float a = START + SWEEP * k / 60f;
+            c.drawCircle(px(cx, r, a), py(cy, r, a), size * 0.005f, paint);
+        }
+        if (has) {
+            float sweep = Math.max(0.5f, SWEEP * frac);
+            setArc(cx, cy, r);
+            glowArc(c, sweep, size * 0.02f, lit);
+            stroke(lit, size * 0.02f, Paint.Cap.ROUND);
+            c.drawArc(arc, START, sweep, false, paint);
+            // The moon riding the end of the arc.
+            float mx = px(cx, r, START + sweep);
+            float my = py(cy, r, START + sweep);
+            fill(alpha(lit, 0x40));
+            c.drawCircle(mx, my, size * 0.06f, paint);
+            fill(warn ? th.warn : 0xFFE8EEFF);
+            c.drawCircle(mx, my, size * 0.036f, paint);
+            fill(0xFFB9C2DD);
+            c.drawCircle(mx + size * 0.010f, my + size * 0.008f, size * 0.010f, paint);
+            c.drawCircle(mx - size * 0.014f, my - size * 0.006f, size * 0.007f, paint);
+        }
+        centerText(c, cx, cy, r, size, th, value, unit, label,
+                warn ? th.warn : (has ? th.text : th.dim), size * 0.25f, cy, cy + r * 0.52f,
+                cy + r * 0.95f, th.text);
     }
 
     // -- styles shared by every theme --

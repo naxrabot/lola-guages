@@ -12,13 +12,14 @@ import java.util.Locale;
  */
 public final class Gauge {
 
-    public enum Kind { PLAIN, TEMP, SPEED, PRESSURE, ECONOMY }
+    public enum Kind { PLAIN, TEMP, SPEED, PRESSURE, ECONOMY, DISTANCE }
 
     /** pid value for gauges that are not a mode 01 PID. */
     public static final int PID_NONE = -1;
 
     public static final String KEY_BATTERY = "batt";
     public static final String KEY_MPG = "mpg";
+    public static final String KEY_ODOMETER = "A6";
 
     public final String key;
     public final int pid;
@@ -74,6 +75,8 @@ public final class Gauge {
         g.add(new Gauge("5E", 0x5E, "Fuel rate", "L/h", Kind.PLAIN, 0, 30, NONE, NONE, 1, false));
         g.add(new Gauge("33", 0x33, "Barometer", "kPa", Kind.PRESSURE, 80, 105, NONE, NONE, 0, false));
         g.add(new Gauge("1F", 0x1F, "Run time", "min", Kind.PLAIN, 0, 120, NONE, NONE, 0, false));
+        g.add(new Gauge(KEY_ODOMETER, 0xA6, "Odometer", "km", Kind.DISTANCE, 0, 400000, NONE,
+                NONE, 0, false));
         ALL = Collections.unmodifiableList(g);
     }
 
@@ -107,6 +110,8 @@ public final class Gauge {
             case 0x42:
             case 0x5E:
                 return 2;
+            case 0xA6:
+                return 4;
             default:
                 return 1;
         }
@@ -148,6 +153,8 @@ public final class Gauge {
                 return (256 * a + b) / 1000.0;
             case 0x5E:
                 return (256 * a + b) / 20.0;
+            case 0xA6:
+                return (a * 16777216.0 + b * 65536.0 + d[2] * 256.0 + d[3]) / 10.0;
             default:
                 return Double.NaN;
         }
@@ -174,6 +181,7 @@ public final class Gauge {
             case TEMP:
                 return metric * 9.0 / 5.0 + 32.0;
             case SPEED:
+            case DISTANCE:
                 return metric * 0.621371;
             case PRESSURE:
                 return metric * 0.145038;
@@ -193,6 +201,8 @@ public final class Gauge {
                 return "°F";
             case SPEED:
                 return "mph";
+            case DISTANCE:
+                return "mi";
             case PRESSURE:
                 return "psi";
             case ECONOMY:

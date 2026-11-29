@@ -1,4 +1,6 @@
-# Lola Gauges
+# Lolla Gauges
+
+Read-only by design: see [SAFETY.md](SAFETY.md) for the full list of what is ever sent to the car.
 
 Live gauges for the Corolla from a Bluetooth OBD-II adapter (Bluetooth LE such as the Veepeak
 OBDCheck BLE, or classic ELM327), on the phone and on Android Auto.
@@ -21,6 +23,11 @@ OBDCheck BLE, or classic ELM327), on the phone and on Android Auto.
 - Size panel with sliders and +/- buttons; gauges stay square unless "Keep square" is unticked.
 - When the car is off the app asks the car less and less often, and lets go of the adapter
   after 15 minutes with no screen showing, so a parked car is not kept awake.
+- Sections (menu): Engine codes (stored/pending/permanent codes with meanings, readiness),
+  Performance (0-60, 1/8 and 1/4 mile, 60-0, peaks), Battery (rest, cranking dip, charging,
+  history), Service (reminders by distance and time).
+- Android Auto: gauge grid, warning pop-ups, and a More menu with codes, battery and service.
+- Ten themes.
 - Demo mode (menu) shows simulated data so the screens can be tried without the car.
 - Android Auto: grid of dials, refreshed about once a second. Needs "Unknown sources" turned on
   in Android Auto's developer settings (menu > Android Auto setup explains how).
@@ -29,7 +36,7 @@ OBDCheck BLE, or classic ELM327), on the phone and on Android Auto.
 
 The app can only read from the car. Every command goes through `obd/CommandGuard` before it is
 written to the adapter, and only OBD-II service 01 ("show current data") requests plus eight
-fixed adapter-setup commands are allowed. Clearing codes (04), controlling systems (08),
+fixed adapter-setup commands are allowed, plus the three report-only trouble-code requests. Clearing codes (04), controlling systems (08),
 manufacturer diagnostics, custom headers and raw CAN messages are refused. `CommandGuardTest`
 runs on every build and stops the APK from being produced if a write-capable command could
 get through.

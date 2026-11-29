@@ -53,7 +53,7 @@ public final class ObdService extends Service {
         PendingIntent open = PendingIntent.getActivity(this, 0, launch,
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         Notification n = new Notification.Builder(this, CHANNEL)
-                .setContentTitle("Lola Gauges")
+                .setContentTitle("Lolla Gauges")
                 .setContentText("Connected to the OBD adapter")
                 .setSmallIcon(R.drawable.ic_gauge)
                 .setContentIntent(open)

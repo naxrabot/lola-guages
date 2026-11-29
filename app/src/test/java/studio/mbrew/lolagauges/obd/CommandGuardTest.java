@@ -23,7 +23,7 @@ public class CommandGuardTest {
             // clear codes / control systems
             "04", "0400", "08", "0801", "080100",
             // other OBD services (not needed, so not allowed)
-            "02", "0200", "03", "07", "09", "0902", "0A",
+            "02", "0200", "0300", "0700", "09", "0902", "0A00", "05", "06", "0B", "0a",
             // manufacturer diagnostics: sessions, reset, security, write, actuate, flash
             "10", "1003", "1101", "14FFFFFF", "2101", "22F190", "2701", "2803", "2EF190",
             "2F", "3101", "3E00", "34", "36", "37", "3B", "3D",
@@ -46,15 +46,78 @@ public class CommandGuardTest {
     }
 
     @Test
-    public void everyServiceExceptCurrentDataIsRefused() {
+    public void everyServiceExceptReadOnlyOnesIsRefused() {
         // Every possible 2-digit service + 2-digit parameter: only service 01 may pass.
+        // On their own, only the three trouble-code report services (03, 07, 0A) may pass.
         for (int service = 0; service <= 0xFF; service++) {
             for (int pid = 0; pid <= 0xFF; pid++) {
                 String cmd = String.format("%02X%02X", service, pid);
                 assertEquals(cmd, service == 0x01, CommandGuard.isAllowed(cmd));
             }
-            assertFalse(CommandGuard.isAllowed(String.format("%02X", service)));
+            boolean report = service == 0x03 || service == 0x07 || service == 0x0A;
+            assertEquals(report, CommandGuard.isAllowed(String.format("%02X", service)));
         }
+    }
+
+    /**
+     * The whole allowlist, pinned. If anyone adds a command to CommandGuard this test fails
+     * until it is changed here too, which is the moment to do the review in SAFETY.md.
+     */
+    @Test
+    public void theAllowlistIsExactlyThis() {
+        java.util.Set<String> expected = new java.util.TreeSet<>(java.util.Arrays.asList(
+                "ATZ", "ATE0", "ATL0", "ATS0", "ATH0", "ATH1", "ATAT1", "ATSP0", "ATRV",
+                "03", "07", "0A"));
+        java.util.Set<String> actual = new java.util.TreeSet<>();
+        // Try every string of up to 5 characters from the alphabet commands are made of.
+        char[] alphabet = "0123456789ABCDEFHLPRSTVZ".toCharArray();
+        tryAll("", alphabet, 5, actual);
+        java.util.Set<String> mode01 = new java.util.TreeSet<>();
+        for (java.util.Iterator<String> it = actual.iterator(); it.hasNext();) {
+            String cmd = it.next();
+            if (cmd.length() == 4 && cmd.startsWith("01")) {
+                mode01.add(cmd);
+                it.remove();
+            }
+        }
+        assertEquals(expected, actual);
+        assertEquals("all 256 current-data requests and nothing else", 256, mode01.size());
+    }
+
+    private static void tryAll(String prefix, char[] alphabet, int depth,
+            java.util.Set<String> allowed) {
+        if (CommandGuard.isAllowed(prefix)) {
+            allowed.add(prefix);
+        }
+        if (depth == 0) {
+            return;
+        }
+        for (char c : alphabet) {
+            tryAll(prefix + c, alphabet, depth - 1, allowed);
+        }
+    }
+
+    @Test
+    public void theWireLevelGuardDropsEverythingNotApproved() throws IOException {
+        ByteArrayOutputStream wire = new ByteArrayOutputStream();
+        GuardedOutput out = new GuardedOutput(wire);
+        out.write("010C\r".getBytes());
+        out.write("ATRV\r".getBytes());
+        assertEquals("010C\rATRV\r", wire.toString());
+        for (String bad : new String[] {"04\r", "ATSH7E0\r", "2EF190AA\r", "010C04\r",
+                "0100000000000000000000000000\r"}) {
+            try {
+                out.write(bad.getBytes());
+                fail("wire guard let through: " + bad.trim());
+            } catch (CommandGuard.BlockedCommandException expected) {
+                assertNotNull(expected.getMessage());
+            }
+        }
+        // A command with no line ending is never sent, even when flushed.
+        out.write("04".getBytes());
+        out.flush();
+        assertEquals("only the two approved commands reached the wire", "010C\rATRV\r",
+                wire.toString());
     }
 
     @Test
@@ -71,7 +134,7 @@ public class CommandGuardTest {
     public void blockedCommandNeverReachesTheAdapter() throws IOException {
         ByteArrayOutputStream wire = new ByteArrayOutputStream();
         ElmSession elm = new ElmSession(new Silent(), wire);
-        for (String cmd : new String[] {"04", "ATSH7E0", "2EF190AA", "010C\r04"}) {
+        for (String cmd : new String[] {"04", "ATSH7E0", "2EF190AA", "010C\r04", "0300", "0A01"}) {
             try {
                 elm.send(cmd, 50);
                 fail("was not blocked: " + cmd);

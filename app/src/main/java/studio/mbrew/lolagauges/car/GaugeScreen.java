@@ -2,12 +2,15 @@ package studio.mbrew.lolagauges.car;
 
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 
 import androidx.annotation.NonNull;
 import androidx.car.app.CarContext;
+import androidx.car.app.CarToast;
 import androidx.car.app.Screen;
 import androidx.car.app.constraints.ConstraintManager;
 import androidx.car.app.model.Action;
+import androidx.car.app.model.ActionStrip;
 import androidx.car.app.model.CarIcon;
 import androidx.car.app.model.GridItem;
 import androidx.car.app.model.GridTemplate;
@@ -19,7 +22,9 @@ import androidx.lifecycle.Lifecycle;
 import androidx.lifecycle.LifecycleOwner;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import studio.mbrew.lolagauges.DashStore;
 import studio.mbrew.lolagauges.GaugeRenderer;
@@ -42,11 +47,13 @@ public final class GaugeScreen extends Screen implements DefaultLifecycleObserve
     private final GaugeRenderer renderer = new GaugeRenderer();
     private final ObdManager obd;
     private boolean startedHere;
+    private final Map<String, Long> alerted = new HashMap<>();
 
     private final Runnable tick = new Runnable() {
         @Override
         public void run() {
             invalidate();
+            showAlerts();
             handler.postDelayed(this, REFRESH_MS);
         }
     };
@@ -115,13 +122,37 @@ public final class GaugeScreen extends Screen implements DefaultLifecycleObserve
         }
         list.setNoItemsMessage(obd.isRunning()
                 ? "No gauges on the dashboard. Add some in the phone app."
-                : "Open Lola Gauges on the phone and connect to the OBD adapter once.");
+                : "Open Lolla Gauges on the phone and connect to the OBD adapter once.");
 
         return new GridTemplate.Builder()
-                .setTitle("Lola Gauges")
+                .setTitle("Lolla Gauges")
                 .setHeaderAction(Action.APP_ICON)
+                .setActionStrip(new ActionStrip.Builder()
+                        .addAction(new Action.Builder()
+                                .setTitle("More")
+                                .setOnClickListener(() -> getScreenManager().push(
+                                        new MenuScreen(getCarContext())))
+                                .build())
+                        .build())
                 .setSingleList(list.build())
                 .build();
+    }
+
+    /** A brief pop-up on the car screen when a gauge crosses its warning limit. */
+    private void showAlerts() {
+        long now = SystemClock.elapsedRealtime();
+        boolean imperial = Prefs.imperial(getCarContext());
+        for (Gauge g : obd.warnings()) {
+            Long last = alerted.get(g.key);
+            if (last != null && now - last < 120000) {
+                continue; // already said so recently
+            }
+            alerted.put(g.key, now);
+            CarToast.makeText(getCarContext(), g.label + " warning: "
+                    + g.format(obd.value(g), imperial) + " " + g.displayUnit(imperial),
+                    CarToast.LENGTH_LONG).show();
+            break; // one at a time
+        }
     }
 
     private int gridLimit() {

@@ -10,9 +10,10 @@ import java.util.Set;
  * to the adapter, and anything not on this list is refused, so the app cannot change
  * anything on the car even if other code asks it to.
  *
- * Allowed:
- *  - OBD-II service 01 ("show current data") requests: 01 plus one PID. Read-only by
- *    definition in the standard.
+ * Allowed (the complete list is ALLOWED_EXACT plus the service 01 pattern):
+ *  - OBD-II service 01 ("show current data"): 01 plus one PID. Read-only by definition.
+ *  - OBD-II services 03, 07 and 0A: report stored, pending and permanent trouble codes.
+ *    They take no parameters and only report; none of them clears or changes anything.
  *  - A fixed handful of adapter commands that only configure or query the ELM327 dongle
  *    itself (output formatting, protocol auto-detect, its voltage reading).
  *
@@ -22,8 +23,8 @@ import java.util.Set;
  *    ECU reset, security access, writing data, actuator control, flashing)
  *  - AT SH / AT CRA / AT FC and friends (custom headers and raw CAN messaging)
  *
- * Do not add to this list without thinking hard about it. CommandGuardTest fails the build
- * if a write-capable command gets through.
+ * Adding anything here needs the review in SAFETY.md. CommandGuardTest pins the exact list and
+ * fails the build if it changes without the test being changed too.
  */
 public final class CommandGuard {
 
@@ -34,10 +35,15 @@ public final class CommandGuard {
                     "ATL0",  // adapter line feeds off
                     "ATS0",  // adapter spaces off
                     "ATH0",  // adapter hides message headers
+                    "ATH1",  // adapter shows message headers (to tell the car's computers apart)
                     "ATAT1", // adapter adaptive timing
                     "ATSP0", // adapter picks the car's protocol automatically
                     "ATRV"   // adapter reports the voltage at the OBD port
             )));
+
+    /** Trouble-code reports: stored, pending, permanent. Request-only, no parameters. */
+    private static final Set<String> REPORT_SERVICES = Collections.unmodifiableSet(
+            new HashSet<>(Arrays.asList("03", "07", "0A")));
 
     private CommandGuard() {
     }
@@ -47,7 +53,7 @@ public final class CommandGuard {
         if (cmd == null) {
             return false;
         }
-        if (ADAPTER_COMMANDS.contains(cmd)) {
+        if (ADAPTER_COMMANDS.contains(cmd) || REPORT_SERVICES.contains(cmd)) {
             return true;
         }
         // Exactly "01" + two hex digits. No spaces, no line breaks, nothing appended.

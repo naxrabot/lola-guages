@@ -104,7 +104,7 @@ public final class ElmSession {
      */
     public Set<Integer> querySupportedPids() throws IOException {
         Set<Integer> supported = new HashSet<>();
-        int[] bases = {0x00, 0x20, 0x40, 0x60};
+        int[] bases = {0x00, 0x20, 0x40, 0x60, 0x80, 0xA0, 0xC0};
         for (int base : bases) {
             if (base != 0 && !supported.contains(base)) {
                 break;
@@ -142,6 +142,29 @@ public final class ElmSession {
             }
         }
         return Double.NaN;
+    }
+
+    /**
+     * Reads the check-engine light state, the emissions self-test readiness and the stored,
+     * pending and permanent trouble codes. Every request used here only reports; nothing is
+     * cleared or changed (clearing is service 04, which the safeguard refuses).
+     */
+    public DiagReport readDiagnostics() throws IOException {
+        DiagReport report = new DiagReport();
+        for (String line : send("0101", 3000)) {
+            report.applyStatus(payload(line, 0x01));
+        }
+        // Show which computer each reply came from, so long replies can be pieced together.
+        send("ATH1", 2000);
+        try {
+            report.stored = Dtc.parse(send("03", 6000), 0x43);
+            report.pending = Dtc.parse(send("07", 6000), 0x47);
+            report.permanent = Dtc.parse(send("0A", 6000), 0x4A);
+        } finally {
+            send("ATH0", 2000);
+        }
+        report.when = System.currentTimeMillis();
+        return report;
     }
 
     /** Reads the battery voltage measured by the adapter itself at the OBD port. */

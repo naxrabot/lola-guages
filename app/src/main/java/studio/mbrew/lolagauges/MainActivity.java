@@ -189,6 +189,7 @@ public final class MainActivity extends Activity implements DashboardView.Listen
             connect();
         }
         handler.post(tick);
+        ServiceReminder.check(this);
     }
 
     @Override
@@ -636,7 +637,7 @@ public final class MainActivity extends Activity implements DashboardView.Listen
             userStopped = true;
             new AlertDialog.Builder(this)
                     .setTitle("Bluetooth permission needed")
-                    .setMessage("Lola Gauges needs the \"Nearby devices\" permission to talk to "
+                    .setMessage("Lolla Gauges needs the \"Nearby devices\" permission to talk to "
                             + "the OBD adapter. You can allow it in the app's settings.")
                     .setPositiveButton("Open settings", (d, w) -> startActivity(new Intent(
                             Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
@@ -785,6 +786,10 @@ public final class MainActivity extends Activity implements DashboardView.Listen
         PopupMenu menu = new PopupMenu(this, anchor);
         menu.getMenu().add(0, 1, 0, "Choose OBD adapter");
         menu.getMenu().add(0, 2, 1, "Edit layout");
+        menu.getMenu().add(0, 10, 0, "Engine codes");
+        menu.getMenu().add(0, 11, 0, "Performance timers");
+        menu.getMenu().add(0, 12, 0, "Battery health");
+        menu.getMenu().add(0, 13, 0, "Service reminders");
         menu.getMenu().add(0, 6, 1, "Premade layouts");
         menu.getMenu().add(0, 7, 1, "Themes");
         menu.getMenu().add(0, 3, 2, Prefs.imperial(this)
@@ -823,6 +828,12 @@ public final class MainActivity extends Activity implements DashboardView.Listen
                 case 7:
                     pickTheme();
                     return true;
+                case 10:
+                case 11:
+                case 12:
+                case 13:
+                    ToolsActivity.open(this, item.getItemId() - 10);
+                    return true;
                 default:
                     return false;
             }
@@ -840,7 +851,7 @@ public final class MainActivity extends Activity implements DashboardView.Listen
                         + "accept the developer settings prompt.\n"
                         + "3. Tap the three dots at the top right, then \"Developer settings\".\n"
                         + "4. Turn on \"Unknown sources\".\n"
-                        + "5. Unplug/reconnect to the car. Lola Gauges appears in the car's app "
+                        + "5. Unplug/reconnect to the car. Lolla Gauges appears in the car's app "
                         + "list.\n\n"
                         + "Connect to the adapter here on the phone once first, so the car "
                         + "screen knows which adapter to use.")

@@ -74,9 +74,94 @@ public final class ObdManager {
     private volatile long slowStaleMs = 20000;
     private volatile boolean nudge;
 
+    private final PerfTracker perf = new PerfTracker();
+    private final BatteryHealth battery = new BatteryHealth();
+    private final Map<String, Double> peaks = new ConcurrentHashMap<>();
+    private volatile DiagReport diag;
+    private volatile boolean diagRequested;
+    private volatile boolean diagRunning;
+    private volatile long lastDiagRequest;
+
     private ObdManager(Context app) {
         this.app = app;
         this.remembered = Prefs.supportedPids(app);
+        perf.setBests(Prefs.perfBest(app, 0), Prefs.perfBest(app, 1), Prefs.perfBest(app, 2));
+    }
+
+    // ---- extras: timers, battery, peaks, trouble codes --------------------------------------
+
+    public PerfTracker perf() {
+        return perf;
+    }
+
+    public BatteryHealth battery() {
+        return battery;
+    }
+
+    /** Highest value seen for a gauge since the peaks were last reset (metric), or NaN. */
+    public double peak(Gauge g) {
+        Double v = peaks.get(g.key);
+        return v == null ? Double.NaN : v;
+    }
+
+    public void resetPeaks() {
+        peaks.clear();
+    }
+
+    public void clearPerfBests() {
+        perf.clearBests();
+        Prefs.setPerfBests(app, Double.NaN, Double.NaN, Double.NaN);
+    }
+
+    /** The latest trouble-code scan, or null if none has been run. */
+    public DiagReport diagnostics() {
+        return diag;
+    }
+
+    public boolean isScanning() {
+        return diagRequested || diagRunning;
+    }
+
+    /**
+     * Asks for a trouble-code scan. The scan only reads; this app has no way to clear codes.
+     * It runs on the connection thread between gauge readings.
+     */
+    public void requestDiagnostics() {
+        long now = SystemClock.elapsedRealtime();
+        if (isScanning() || now - lastDiagRequest < 3000) {
+            return; // one at a time, and not in a tight loop
+        }
+        lastDiagRequest = now;
+        Worker w = current;
+        if (w != null && w.demo) {
+            DiagReport r = new DiagReport();
+            r.applyStatus(new int[] {0x81, 0x07, 0x65, 0x04});
+            r.stored.add("P0171");
+            r.pending.add("P0456");
+            r.when = System.currentTimeMillis();
+            r.error = null;
+            diag = r;
+            return;
+        }
+        if (state != State.LIVE) {
+            DiagReport r = new DiagReport();
+            r.when = System.currentTimeMillis();
+            r.error = "Not connected to the car. Connect with the ignition on, then scan.";
+            diag = r;
+            return;
+        }
+        diagRequested = true;
+    }
+
+    /** Gauges on screen that are currently past their warning limit. */
+    public List<Gauge> warnings() {
+        List<Gauge> out = new ArrayList<>();
+        for (Gauge g : visibleGauges()) {
+            if (g.isWarning(value(g))) {
+                out.add(g);
+            }
+        }
+        return out;
     }
 
     // ---- read side (any thread) ------------------------------------------------------------
@@ -95,6 +180,12 @@ public final class ObdManager {
 
     public boolean isRunning() {
         return current != null;
+    }
+
+    /** True while simulated demo data is being shown. */
+    public boolean isDemo() {
+        Worker w = current;
+        return w != null && w.demo;
     }
 
     /** How many readings per second are arriving from the car right now. */
@@ -318,11 +409,61 @@ public final class ObdManager {
         }
 
         private void put(String key, double v) {
+            long now = SystemClock.elapsedRealtime();
             synchronized (lock) {
-                if (active) {
-                    values.put(key, v);
-                    stamps.put(key, SystemClock.elapsedRealtime());
+                if (!active) {
+                    return;
                 }
+                values.put(key, v);
+                stamps.put(key, now);
+            }
+            Double peak = peaks.get(key);
+            if (peak == null || v > peak) {
+                peaks.put(key, v);
+            }
+            // Everything below only watches values that were read anyway.
+            if ("0D".equals(key)) {
+                if (perf.onSpeed(now, v)) {
+                    Prefs.setPerfBests(app, perf.best60(), perf.bestQuarter(), perf.bestBrake());
+                }
+                trackDistance(now, v);
+            } else if (Gauge.KEY_BATTERY.equals(key)) {
+                double rpm = value(Gauge.byKey("0C"));
+                if (state != State.LIVE) {
+                    rpm = Double.NaN;
+                }
+                if (battery.update(now, v, rpm) && !demo) {
+                    Prefs.saveBatteryToday(app, battery.resting, battery.crankMin,
+                            battery.chargeMax);
+                }
+            } else if (Gauge.KEY_ODOMETER.equals(key) && !demo) {
+                Prefs.setCarOdometerKm(app, v);
+            }
+        }
+
+        private long lastDistanceT = -1;
+        private double pendingKm;
+        private long lastDistanceSave;
+
+        /** Adds up distance driven from the speed reading, for cars with no odometer reading. */
+        private void trackDistance(long now, double kmh) {
+            if (demo) {
+                return;
+            }
+            if (lastDistanceT > 0 && now - lastDistanceT <= 3000) {
+                pendingKm += kmh * (now - lastDistanceT) / 3_600_000.0;
+            }
+            lastDistanceT = now;
+            if (pendingKm > 0 && now - lastDistanceSave > 30000) {
+                flushDistance();
+                lastDistanceSave = now;
+            }
+        }
+
+        private void flushDistance() {
+            if (pendingKm > 0) {
+                Prefs.addTrackedKm(app, pendingKm);
+                pendingKm = 0;
             }
         }
 
@@ -360,6 +501,8 @@ public final class ObdManager {
                     fail("Unexpected error: " + e.getMessage());
                 }
                 closeSocket();
+                flushDistance();
+                diagRequested = false;
                 if (active && giveUpIfUnattended()) {
                     return;
                 }
@@ -464,7 +607,8 @@ public final class ObdManager {
                 os = s.getOutputStream();
             }
 
-            ElmSession elm = new ElmSession(is, os);
+            // Second safeguard, directly on the link: only whole, approved commands get out.
+            ElmSession elm = new ElmSession(is, new GuardedOutput(os));
             publish(State.CONNECTING, "Setting up adapter…");
             String version = elm.init();
             synchronized (lock) {
@@ -544,7 +688,17 @@ public final class ObdManager {
             while (active) {
                 long cycleStart = SystemClock.elapsedRealtime();
                 lastLive = cycleStart;
+                if (diagRequested) {
+                    runDiagnostics(elm);
+                }
                 Set<String> wanted = wantedKeys();
+                // Always watched in the background: engine speed and battery (battery health),
+                // and the odometer if the car reports one (service reminders).
+                wanted.add("0C");
+                wanted.add(Gauge.KEY_BATTERY);
+                wanted.add(Gauge.KEY_ODOMETER);
+                double rpmNow = value(Gauge.byKey("0C"));
+                boolean engineOff = !(rpmNow >= 50);
                 boolean wantEconomy = wanted.contains(Gauge.KEY_MPG)
                         && isSupported(Gauge.byKey(Gauge.KEY_MPG));
                 List<Gauge> fast = new ArrayList<>();
@@ -558,7 +712,10 @@ public final class ObdManager {
                         continue;
                     }
                     // Economy needs fresh speed and air flow every cycle.
-                    ((g.fast || forEconomy) ? fast : slow).add(g);
+                    // With the engine off, read the battery every cycle to catch the dip when
+                    // the starter turns.
+                    boolean catchCrank = engineOff && Gauge.KEY_BATTERY.equals(g.key);
+                    ((g.fast || forEconomy || catchCrank) ? fast : slow).add(g);
                 }
 
                 boolean askedCar = false;
@@ -631,6 +788,23 @@ public final class ObdManager {
             }
         }
 
+        /** Runs a trouble-code scan (read-only) and stores the result. */
+        private void runDiagnostics(ElmSession elm) throws IOException {
+            diagRequested = false;
+            diagRunning = true;
+            try {
+                diag = elm.readDiagnostics();
+            } catch (IOException e) {
+                DiagReport r = new DiagReport();
+                r.when = System.currentTimeMillis();
+                r.error = "The scan was interrupted. Try again.";
+                diag = r;
+                throw e;
+            } finally {
+                diagRunning = false;
+            }
+        }
+
         /** Reads one gauge. True if a usable value came back. */
         private boolean readInto(ElmSession elm, Gauge g) throws IOException {
             double v = g.isPid() ? elm.readPid(g) : elm.readAdapterVoltage();
@@ -665,7 +839,25 @@ public final class ObdManager {
                 double t = (SystemClock.elapsedRealtime() - t0) / 1000.0;
                 double drive = 0.5 + 0.5 * Math.sin(t / 6.0);       // 0..1 slow wave
                 double pedal = 0.5 + 0.5 * Math.sin(t / 2.3 + 1.0); // 0..1 faster wave
-                double speed = 20 + 90 * drive;
+                // A repeating 40 s drive: stop, pull away hard, cruise, brake to a stop.
+                double lap = t % 40.0;
+                double speed;
+                if (lap < 3) {
+                    speed = 0;
+                } else if (lap < 16) {
+                    speed = 118 * (1 - Math.exp(-(lap - 3) / 4.2));
+                } else if (lap < 31) {
+                    speed = 112 + 4 * Math.sin(lap);
+                } else if (lap < 35.5) {
+                    speed = Math.max(0, 112 * (1 - (lap - 31) / 4.2));
+                } else {
+                    speed = 0;
+                }
+                if (lap >= 3 && lap < 16) {
+                    pedal = 0.95;
+                } else if (lap >= 31) {
+                    pedal = 0.02;
+                }
                 double maf = 3 + 45 * pedal * (0.4 + 0.6 * drive);
                 put(Gauge.KEY_BATTERY, 14.1 + 0.2 * Math.sin(t / 4.0));
                 put("42", 14.0 + 0.2 * Math.sin(t / 4.0));
