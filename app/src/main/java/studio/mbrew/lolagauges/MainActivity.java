@@ -6,6 +6,9 @@ import android.app.AlertDialog;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothManager;
+import android.bluetooth.le.BluetoothLeScanner;
+import android.bluetooth.le.ScanCallback;
+import android.bluetooth.le.ScanResult;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Typeface;
@@ -16,7 +19,6 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.Settings;
-import android.text.InputType;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -25,11 +27,14 @@ import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
-import android.widget.EditText;
+import android.widget.ArrayAdapter;
+import android.widget.CheckBox;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
+import android.widget.ListView;
 import android.widget.PopupMenu;
+import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -65,6 +70,15 @@ public final class MainActivity extends Activity implements DashboardView.Listen
     private TextView colorButton;
     private TextView removeButton;
     private TextView sizeButton;
+    private LinearLayout sizePanel;
+    private TextView sizeTitle;
+    private CheckBox squareBox;
+    private SliderRow rowSide;
+    private SliderRow rowWidth;
+    private SliderRow rowHeight;
+    private SliderRow rowLeft;
+    private SliderRow rowTop;
+    private boolean syncing;
     private long barVisibleUntil;
     private Runnable afterPermission;
 
@@ -124,12 +138,13 @@ public final class MainActivity extends Activity implements DashboardView.Listen
         editBar.addView(barButton("Add", v -> addGauge()));
         styleButton = barButton("Style", v -> pickStyle());
         colorButton = barButton("Color", v -> pickColor());
-        sizeButton = barButton("Size", v -> editBounds());
+        sizeButton = barButton("Size", v -> openSizePanel());
         removeButton = barButton("Remove", v -> dashboard.removeSelected());
         editBar.addView(styleButton);
         editBar.addView(colorButton);
         editBar.addView(sizeButton);
         editBar.addView(removeButton);
+        editBar.addView(barButton("Theme", v -> pickTheme()));
         editBar.addView(barButton("Layouts", v -> pickPreset()));
         TextView done = barButton("Done", v -> dashboard.setEditing(false));
         done.setTextColor(GaugeRenderer.COLORS[2]);
@@ -152,6 +167,8 @@ public final class MainActivity extends Activity implements DashboardView.Listen
                 Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         editLp.setMargins(dp(8), dp(14), dp(8), dp(14));
         root.addView(editScroll, editLp);
+
+        buildSizePanel(root);
 
         setContentView(root);
         goFullScreen();
@@ -254,6 +271,9 @@ public final class MainActivity extends Activity implements DashboardView.Listen
     @Override
     public void onEditChanged(boolean editing) {
         editScroll.setVisibility(editing ? View.VISIBLE : View.GONE);
+        if (!editing) {
+            sizePanel.setVisibility(View.GONE);
+        }
         barVisibleUntil = 0;
         refresh();
     }
@@ -264,6 +284,13 @@ public final class MainActivity extends Activity implements DashboardView.Listen
         float alpha = selected == null ? 0.35f : 1f;
         sizeButton.setAlpha(alpha);
         removeButton.setAlpha(alpha);
+        if (sizePanel.getVisibility() == View.VISIBLE) {
+            if (selected == null) {
+                closeSizePanel();
+            } else {
+                syncSizePanel();
+            }
+        }
 
         // Keep the toolbar out of the way: it sits in the half of the screen the selected
         // gauge is not in.
@@ -353,63 +380,187 @@ public final class MainActivity extends Activity implements DashboardView.Listen
                 .show();
     }
 
-    /** Type exact position and size, as a percentage of the screen. */
-    private void editBounds() {
-        final DashItem item = dashboard.selected();
-        if (item == null) {
-            toast("Tap a gauge first");
-            return;
+    private void pickTheme() {
+        String[] rows = new String[Theme.ALL.length];
+        for (int i = 0; i < rows.length; i++) {
+            rows[i] = Theme.ALL[i].name + "\n" + Theme.ALL[i].blurb;
         }
-        LinearLayout form = new LinearLayout(this);
-        form.setOrientation(LinearLayout.VERTICAL);
-        form.setPadding(dp(24), dp(8), dp(24), 0);
-        final EditText left = numberRow(form, "Left edge (% of screen width)", item.x);
-        final EditText top = numberRow(form, "Top edge (% of screen height)", item.y);
-        final EditText width = numberRow(form, "Width (% of screen width)", item.w);
-        final EditText height = numberRow(form, "Height (% of screen height)", item.h);
         new AlertDialog.Builder(this)
-                .setTitle(item.gauge.label + ": position and size")
-                .setView(form)
-                .setPositiveButton("Apply", (d, w) -> {
-                    float x = percent(left, item.x);
-                    float y = percent(top, item.y);
-                    float wd = percent(width, item.w);
-                    float ht = percent(height, item.h);
-                    dashboard.setSelectedBounds(x, y, wd, ht);
-                    DashItem now = dashboard.selected();
-                    if (now != null && (Math.abs(now.x - x) > 0.002f
-                            || Math.abs(now.y - y) > 0.002f || Math.abs(now.w - wd) > 0.002f
-                            || Math.abs(now.h - ht) > 0.002f)) {
-                        toast("Adjusted to keep the gauge on screen and large enough to read");
-                    }
-                })
+                .setTitle("Themes")
+                .setItems(rows, (d, which) -> dashboard.applyTheme(which))
                 .setNegativeButton("Cancel", null)
                 .show();
     }
 
-    private EditText numberRow(LinearLayout form, String label, float fraction) {
-        TextView caption = text(label, 13, GaugeRenderer.COLOR_DIM);
-        caption.setPadding(0, dp(10), 0, 0);
-        form.addView(caption);
-        EditText field = new EditText(this);
-        field.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
-        field.setText(String.format(Locale.US, "%.1f", fraction * 100f));
-        field.setSelectAllOnFocus(true);
-        form.addView(field);
-        return field;
+    // ---- size panel ------------------------------------------------------------------------
+
+    /** One line of the size panel: name, minus, slider, plus, value. */
+    private static final class SliderRow {
+        LinearLayout line;
+        SeekBar bar;
+        TextView value;
     }
 
-    /** Reads a 0-100 field as a 0-1 fraction; keeps the old value if it is not a number. */
-    private static float percent(EditText field, float fallback) {
-        try {
-            float v = Float.parseFloat(field.getText().toString().trim().replace(',', '.'));
-            if (Float.isNaN(v) || Float.isInfinite(v)) {
-                return fallback;
+    /**
+     * A small panel that sits beside the gauge (not a pop-up), so the gauge can be watched
+     * while its size and position are adjusted with sliders or the +/- buttons.
+     */
+    private void buildSizePanel(FrameLayout root) {
+        sizePanel = pill();
+        sizePanel.setOrientation(LinearLayout.VERTICAL);
+        sizePanel.setPadding(dp(14), dp(8), dp(10), dp(8));
+
+        LinearLayout head = new LinearLayout(this);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        sizeTitle = text("", 14, GaugeRenderer.COLOR_TEXT);
+        sizeTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        head.addView(sizeTitle, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        TextView done = barButton("Done", v -> closeSizePanel());
+        done.setTextColor(GaugeRenderer.COLORS[2]);
+        head.addView(done);
+        sizePanel.addView(head);
+
+        squareBox = new CheckBox(this);
+        squareBox.setText("Keep square (untick to set width and height freely)");
+        squareBox.setTextColor(GaugeRenderer.COLOR_TEXT);
+        squareBox.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        squareBox.setOnCheckedChangeListener((box, checked) -> {
+            if (!syncing) {
+                dashboard.setSelectedSquare(checked);
+                syncSizePanel();
             }
-            return Math.max(0f, Math.min(100f, v)) / 100f;
-        } catch (NumberFormatException e) {
-            return fallback;
+        });
+        sizePanel.addView(squareBox);
+
+        rowSide = sliderRow("Size", commit ->
+                dashboard.setSelectedSide(rowSide.bar.getProgress() / 1000f, commit));
+        rowWidth = sliderRow("Width", commit -> dashboard.setSelectedSize(
+                rowWidth.bar.getProgress() / 1000f, rowHeight.bar.getProgress() / 1000f, commit));
+        rowHeight = sliderRow("Height", commit -> dashboard.setSelectedSize(
+                rowWidth.bar.getProgress() / 1000f, rowHeight.bar.getProgress() / 1000f, commit));
+        rowLeft = sliderRow("Left", commit -> dashboard.setSelectedPosition(
+                rowLeft.bar.getProgress() / 1000f, rowTop.bar.getProgress() / 1000f, commit));
+        rowTop = sliderRow("Top", commit -> dashboard.setSelectedPosition(
+                rowLeft.bar.getProgress() / 1000f, rowTop.bar.getProgress() / 1000f, commit));
+
+        sizePanel.setVisibility(View.GONE);
+        root.addView(sizePanel, new FrameLayout.LayoutParams(dp(310),
+                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END | Gravity.CENTER_VERTICAL));
+    }
+
+    private interface Apply {
+        void run(boolean commit);
+    }
+
+    private SliderRow sliderRow(String name, final Apply apply) {
+        final SliderRow row = new SliderRow();
+        row.line = new LinearLayout(this);
+        row.line.setGravity(Gravity.CENTER_VERTICAL);
+        TextView label = text(name, 12, GaugeRenderer.COLOR_DIM);
+        row.line.addView(label, new LinearLayout.LayoutParams(dp(44),
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        row.bar = new SeekBar(this);
+        row.bar.setMax(1000);
+        TextView minus = barButton("\u2212", v -> {
+            row.bar.setProgress(Math.max(0, row.bar.getProgress() - 5));
+            apply.run(true);
+        });
+        TextView plus = barButton("+", v -> {
+            row.bar.setProgress(Math.min(1000, row.bar.getProgress() + 5));
+            apply.run(true);
+        });
+        minus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        plus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        minus.setPadding(dp(10), dp(4), dp(10), dp(4));
+        plus.setPadding(dp(10), dp(4), dp(10), dp(4));
+        row.line.addView(minus);
+        row.line.addView(row.bar, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        row.line.addView(plus);
+        row.value = text("", 12, GaugeRenderer.COLOR_TEXT);
+        row.value.setGravity(Gravity.END);
+        row.line.addView(row.value, new LinearLayout.LayoutParams(dp(46),
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        row.bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
+                if (fromUser && !syncing) {
+                    apply.run(false); // live preview while sliding
+                    row.value.setText(String.format(Locale.US, "%.1f%%", progress / 10f));
+                }
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar bar) {
+            }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar bar) {
+                apply.run(true);
+                syncSizePanel();
+            }
+        });
+        sizePanel.addView(row.line);
+        return row;
+    }
+
+    private void openSizePanel() {
+        DashItem item = dashboard.selected();
+        if (item == null) {
+            toast("Tap a gauge first");
+            return;
         }
+        // Sit on the side of the screen away from the gauge.
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        boolean landscape = dm.widthPixels > dm.heightPixels;
+        int gravity;
+        if (landscape) {
+            gravity = (item.x + item.w / 2f < 0.5f ? Gravity.END : Gravity.START)
+                    | Gravity.CENTER_VERTICAL;
+        } else {
+            gravity = (item.y + item.h / 2f < 0.5f ? Gravity.BOTTOM : Gravity.TOP)
+                    | Gravity.CENTER_HORIZONTAL;
+        }
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) sizePanel.getLayoutParams();
+        lp.gravity = gravity;
+        lp.setMargins(dp(12), dp(12), dp(12), dp(12));
+        sizePanel.setLayoutParams(lp);
+        sizePanel.setVisibility(View.VISIBLE);
+        editScroll.setVisibility(View.GONE);
+        syncSizePanel();
+    }
+
+    private void closeSizePanel() {
+        sizePanel.setVisibility(View.GONE);
+        if (dashboard.isEditing()) {
+            editScroll.setVisibility(View.VISIBLE);
+        }
+    }
+
+    /** Makes the sliders and numbers match the selected gauge. */
+    private void syncSizePanel() {
+        DashItem item = dashboard.selected();
+        if (item == null) {
+            return;
+        }
+        syncing = true;
+        sizeTitle.setText(item.gauge.label + ": size and position");
+        squareBox.setChecked(item.square);
+        rowSide.line.setVisibility(item.square ? View.VISIBLE : View.GONE);
+        rowWidth.line.setVisibility(item.square ? View.GONE : View.VISIBLE);
+        rowHeight.line.setVisibility(item.square ? View.GONE : View.VISIBLE);
+        setRow(rowSide, dashboard.selectedSide());
+        setRow(rowWidth, item.w);
+        setRow(rowHeight, item.h);
+        setRow(rowLeft, item.x);
+        setRow(rowTop, item.y);
+        syncing = false;
+    }
+
+    private void setRow(SliderRow row, float fraction) {
+        row.bar.setProgress(Math.round(fraction * 1000f));
+        row.value.setText(String.format(Locale.US, "%.1f%%", fraction * 100f));
     }
 
     // ---- connecting ------------------------------------------------------------------------
@@ -443,17 +594,30 @@ public final class MainActivity extends Activity implements DashboardView.Listen
     }
 
     private void withBluetoothPermission(Runnable action) {
-        if (ObdManager.hasBluetoothPermission(this)) {
+        if (ObdManager.hasBluetoothPermission(this) && canScan()) {
             action.run();
             return;
         }
         afterPermission = action;
         List<String> perms = new ArrayList<>();
-        perms.add(Manifest.permission.BLUETOOTH_CONNECT);
+        if (Build.VERSION.SDK_INT >= 31) {
+            // One "Nearby devices" prompt covers both of these.
+            perms.add(Manifest.permission.BLUETOOTH_CONNECT);
+            perms.add(Manifest.permission.BLUETOOTH_SCAN);
+        } else {
+            perms.add(Manifest.permission.ACCESS_FINE_LOCATION); // needed to search on older Android
+        }
         if (Build.VERSION.SDK_INT >= 33) {
             perms.add(Manifest.permission.POST_NOTIFICATIONS);
         }
         requestPermissions(perms.toArray(new String[0]), REQ_PERMS);
+    }
+
+    /** Whether the app may search for Bluetooth LE adapters. */
+    private boolean canScan() {
+        String perm = Build.VERSION.SDK_INT >= 31 ? Manifest.permission.BLUETOOTH_SCAN
+                : Manifest.permission.ACCESS_FINE_LOCATION;
+        return checkSelfPermission(perm) == android.content.pm.PackageManager.PERMISSION_GRANTED;
     }
 
     @Override
@@ -482,50 +646,126 @@ public final class MainActivity extends Activity implements DashboardView.Listen
         }
     }
 
+    /**
+     * Shows paired adapters and searches for Bluetooth LE ones (which are not paired in
+     * Android's settings, e.g. the Veepeak OBDCheck BLE).
+     */
     private void chooseAdapter() {
         withBluetoothPermission(() -> {
             BluetoothManager bm = (BluetoothManager) getSystemService(Context.BLUETOOTH_SERVICE);
-            BluetoothAdapter adapter = bm == null ? null : bm.getAdapter();
+            final BluetoothAdapter adapter = bm == null ? null : bm.getAdapter();
             if (adapter == null || !adapter.isEnabled()) {
                 toast("Turn Bluetooth on first");
                 return;
             }
             final List<BluetoothDevice> devices = new ArrayList<>();
+            final List<Boolean> isBle = new ArrayList<>();
+            final ArrayAdapter<String> rows =
+                    new ArrayAdapter<>(this, android.R.layout.simple_list_item_1);
             try {
                 Set<BluetoothDevice> bonded = adapter.getBondedDevices();
                 if (bonded != null) {
-                    devices.addAll(bonded);
+                    for (BluetoothDevice d : bonded) {
+                        boolean ble = d.getType() == BluetoothDevice.DEVICE_TYPE_LE;
+                        devices.add(d);
+                        isBle.add(ble);
+                        rows.add(deviceName(d) + "\nPaired \u00B7 "
+                                + (ble ? "Bluetooth LE" : "classic Bluetooth"));
+                    }
                 }
             } catch (SecurityException e) {
                 toast("Bluetooth permission is missing");
                 return;
             }
-            if (devices.isEmpty()) {
-                new AlertDialog.Builder(this)
-                        .setTitle("No paired devices")
-                        .setMessage("Pair the OBD adapter in Android's Bluetooth settings first "
-                                + "(it usually shows up as OBDII, PIN 1234 or 0000), then come "
-                                + "back here.")
-                        .setPositiveButton("Bluetooth settings", (d, w) ->
-                                startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS)))
-                        .setNegativeButton("Cancel", null)
-                        .show();
-                return;
-            }
-            String[] names = new String[devices.size()];
-            for (int i = 0; i < names.length; i++) {
-                names[i] = deviceName(devices.get(i)) + "\n" + devices.get(i).getAddress();
-            }
-            new AlertDialog.Builder(this)
+
+            LinearLayout box = new LinearLayout(this);
+            box.setOrientation(LinearLayout.VERTICAL);
+            final TextView hint = text("Searching for Bluetooth LE adapters\u2026 Plug the adapter "
+                    + "in first. A Veepeak shows up as VEEPEAK; pick the Bluetooth LE entry.",
+                    13, GaugeRenderer.COLOR_DIM);
+            hint.setPadding(dp(24), dp(8), dp(24), dp(8));
+            box.addView(hint);
+            ListView list = new ListView(this);
+            list.setAdapter(rows);
+            box.addView(list);
+
+            final AlertDialog dialog = new AlertDialog.Builder(this)
                     .setTitle("Pick your OBD adapter")
-                    .setItems(names, (d, which) -> {
-                        BluetoothDevice dev = devices.get(which);
-                        Prefs.setAdapter(this, dev.getAddress(), deviceName(dev));
-                        Prefs.setDemoMode(this, false);
-                        connect();
-                    })
+                    .setView(box)
                     .setNegativeButton("Cancel", null)
-                    .show();
+                    .create();
+
+            final BluetoothLeScanner scanner = canScan() ? adapter.getBluetoothLeScanner() : null;
+            final ScanCallback found = new ScanCallback() {
+                @Override
+                public void onScanResult(int callbackType, ScanResult result) {
+                    BluetoothDevice d = result.getDevice();
+                    String name = null;
+                    if (result.getScanRecord() != null) {
+                        name = result.getScanRecord().getDeviceName();
+                    }
+                    if (name == null) {
+                        name = deviceName(d);
+                    }
+                    if (d == null || "Unnamed device".equals(name) || "Device".equals(name)) {
+                        return; // phones, earbuds and beacons with no name: not adapters
+                    }
+                    for (int i = 0; i < devices.size(); i++) {
+                        if (isBle.get(i) && devices.get(i).getAddress().equals(d.getAddress())) {
+                            return; // already listed
+                        }
+                    }
+                    String lower = name.toLowerCase(Locale.US);
+                    boolean likely = lower.contains("veepeak") || lower.contains("obd")
+                            || lower.contains("vlink") || lower.contains("vgate")
+                            || lower.contains("elm") || lower.contains("icar");
+                    int at = likely ? 0 : devices.size();
+                    devices.add(at, d);
+                    isBle.add(at, true);
+                    rows.insert(name + "\nFound nearby \u00B7 Bluetooth LE"
+                            + (likely ? " \u00B7 looks like an OBD adapter" : ""), at);
+                }
+            };
+            final Runnable stopScan = () -> {
+                if (scanner != null) {
+                    try {
+                        scanner.stopScan(found);
+                    } catch (RuntimeException ignored) {
+                        // Bluetooth was switched off meanwhile
+                    }
+                }
+            };
+            if (scanner != null) {
+                try {
+                    scanner.startScan(found);
+                } catch (RuntimeException e) {
+                    hint.setText("Could not search for Bluetooth LE adapters. Paired adapters "
+                            + "are listed below.");
+                }
+                handler.postDelayed(() -> {
+                    stopScan.run();
+                    if (dialog.isShowing()) {
+                        hint.setText(rows.isEmpty()
+                                ? "Nothing found. Check the adapter is plugged in and its light "
+                                        + "is on, then try again."
+                                : "Search finished. Tap your adapter.");
+                    }
+                }, 20000);
+            } else {
+                hint.setText("Paired adapters are listed below. (Searching for Bluetooth LE "
+                        + "adapters needs the Nearby devices permission.)");
+            }
+            dialog.setOnDismissListener(d -> stopScan.run());
+            list.setOnItemClickListener((parent, view, position, id) -> {
+                BluetoothDevice dev = devices.get(position);
+                String label = rows.getItem(position);
+                String name = label == null ? "Adapter" : label.split("\n")[0];
+                Prefs.setAdapter(this, dev.getAddress(), name, isBle.get(position));
+                Prefs.setDemoMode(this, false);
+                dialog.dismiss();
+                connect();
+            });
+            dialog.show();
         });
     }
 
@@ -546,6 +786,7 @@ public final class MainActivity extends Activity implements DashboardView.Listen
         menu.getMenu().add(0, 1, 0, "Choose OBD adapter");
         menu.getMenu().add(0, 2, 1, "Edit layout");
         menu.getMenu().add(0, 6, 1, "Premade layouts");
+        menu.getMenu().add(0, 7, 1, "Themes");
         menu.getMenu().add(0, 3, 2, Prefs.imperial(this)
                 ? "Switch to metric (°C, km/h)" : "Switch to US units (°F, mph)");
         menu.getMenu().add(0, 4, 3, Prefs.demoMode(this) ? "Turn demo mode off" : "Demo mode");
@@ -578,6 +819,9 @@ public final class MainActivity extends Activity implements DashboardView.Listen
                 case 6:
                     dashboard.setEditing(true);
                     pickPreset();
+                    return true;
+                case 7:
+                    pickTheme();
                     return true;
                 default:
                     return false;

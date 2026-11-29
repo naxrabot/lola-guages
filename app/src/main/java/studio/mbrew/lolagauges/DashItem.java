@@ -13,6 +13,8 @@ public final class DashItem {
     public float h;
     public int style;
     public int color;
+    /** Resizing keeps the gauge a true square on screen unless this is switched off. */
+    public boolean square = true;
 
     public DashItem(String key, float x, float y, float w, float h, int style, int color) {
         this.key = key;
@@ -26,6 +28,8 @@ public final class DashItem {
     }
 
     public DashItem copy() {
-        return new DashItem(key, x, y, w, h, style, color);
+        DashItem c = new DashItem(key, x, y, w, h, style, color);
+        c.square = square;
+        return c;
     }
 }

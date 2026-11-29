@@ -59,6 +59,7 @@ public final class DashStore {
                         (float) o.getDouble("y"), (float) o.getDouble("w"),
                         (float) o.getDouble("h"), o.optInt("style", 0),
                         o.optInt("color", GaugeRenderer.COLORS[0]));
+                item.square = o.optBoolean("sq", false);
                 if (item.gauge != null) {
                     out.add(item);
                 }
@@ -98,6 +99,7 @@ public final class DashStore {
                 o.put("h", i.h);
                 o.put("style", i.style);
                 o.put("color", i.color);
+                o.put("sq", i.square);
                 arr.put(o);
             }
         } catch (JSONException e) {
@@ -171,30 +173,5 @@ public final class DashStore {
             }
             save(c, o == 1, items);
         }
-    }
-
-    /** An even grid that fills the whole screen. */
-    public static List<DashItem> autoLayout(List<Gauge> gauges, boolean landscape, int style,
-            int color) {
-        List<DashItem> out = new ArrayList<>();
-        int n = gauges.size();
-        if (n == 0) {
-            return out;
-        }
-        int cols;
-        if (landscape) {
-            cols = n <= 3 ? n : (n + 1) / 2;
-        } else {
-            cols = n <= 3 ? 1 : 2;
-        }
-        int rows = (n + cols - 1) / cols;
-        float cw = 1f / cols;
-        float ch = 1f / rows;
-        float m = 0.008f;
-        for (int i = 0; i < n; i++) {
-            out.add(new DashItem(gauges.get(i).key, (i % cols) * cw + m, (i / cols) * ch + m,
-                    cw - 2 * m, ch - 2 * m, style, color));
-        }
-        return out;
     }
 }

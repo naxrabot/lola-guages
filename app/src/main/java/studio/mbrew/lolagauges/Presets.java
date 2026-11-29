@@ -4,9 +4,9 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Predicate;
 
 import studio.mbrew.lolagauges.obd.Gauge;
-import studio.mbrew.lolagauges.obd.ObdManager;
 
 /**
  * Premade layouts. Each spot lists the gauge it would like plus fallbacks, and takes the first
@@ -31,19 +31,27 @@ public final class Presets {
     /** Used when none of a spot's preferred gauges exist on this car. */
     private static final String[] SPARE = {"0F", "42", "0B", "0E", "10", "33", "1F", "46"};
 
-    private final ObdManager obd;
+    private final Predicate<Gauge> supported;
     private final int color;
+    private final float aspect;
     private final List<DashItem> out = new ArrayList<>();
     private final Set<String> used = new HashSet<>();
 
-    private Presets(ObdManager obd, int color) {
-        this.obd = obd;
+    private Presets(Predicate<Gauge> supported, int color, float aspect) {
+        this.supported = supported;
         this.color = color;
+        this.aspect = aspect;
     }
 
-    /** Builds a preset, or returns null for "Automatic grid" (which is the unsaved default). */
-    public static List<DashItem> build(int which, boolean land, ObdManager obd, int color) {
-        Presets p = new Presets(obd, color);
+    /**
+     * Builds a preset, or returns null for "Automatic grid" (which is the unsaved default).
+     *
+     * @param supported which gauges this car can provide
+     * @param aspect    screen width / screen height, so dials come out truly square
+     */
+    public static List<DashItem> build(int which, boolean land, Predicate<Gauge> supported,
+            int color, float aspect) {
+        Presets p = new Presets(supported, color, aspect);
         switch (which) {
             case 1:
                 p.driver(land);
@@ -70,14 +78,20 @@ public final class Presets {
         }
         if (key != null) {
             used.add(key);
-            out.add(new DashItem(key, x, y, w, h, style, color));
+            DashItem item = new DashItem(key, x, y, w, h, style, color);
+            if (style == RING || style == SEG) {
+                Layouts.makeSquare(item, aspect);
+            } else {
+                item.square = false;
+            }
+            out.add(item);
         }
     }
 
     private String pick(String[] keys) {
         for (String key : keys) {
             Gauge g = Gauge.byKey(key);
-            if (g != null && !used.contains(key) && obd.isSupported(g)) {
+            if (g != null && !used.contains(key) && supported.test(g)) {
                 return key;
             }
         }

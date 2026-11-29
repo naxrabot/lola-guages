@@ -25,6 +25,7 @@ import studio.mbrew.lolagauges.DashStore;
 import studio.mbrew.lolagauges.GaugeRenderer;
 import studio.mbrew.lolagauges.ObdService;
 import studio.mbrew.lolagauges.Prefs;
+import studio.mbrew.lolagauges.Theme;
 import studio.mbrew.lolagauges.obd.Gauge;
 import studio.mbrew.lolagauges.obd.ObdManager;
 
@@ -98,7 +99,8 @@ public final class GaugeScreen extends Screen implements DefaultLifecycleObserve
                 double value = obd.value(g);
                 CarIcon image = new CarIcon.Builder(IconCompat.createWithBitmap(
                         renderer.toBitmap(IMAGE_PX, g, value, imperial,
-                                DashStore.colorFor(getCarContext(), g.key)))).build();
+                                DashStore.colorFor(getCarContext(), g.key),
+                                Theme.get(Prefs.theme(getCarContext()))))).build();
                 // The title must stay the same between refreshes, so the live number goes in
                 // the text line and in the image.
                 list.addItem(new GridItem.Builder()

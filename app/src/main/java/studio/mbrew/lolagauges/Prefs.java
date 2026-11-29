@@ -27,8 +27,14 @@ public final class Prefs {
         return sp(c).getString("adapter_name", null);
     }
 
-    public static void setAdapter(Context c, String address, String name) {
-        sp(c).edit().putString("adapter_address", address).putString("adapter_name", name).apply();
+    /** True if the chosen adapter is reached over Bluetooth LE instead of classic Bluetooth. */
+    public static boolean adapterBle(Context c) {
+        return sp(c).getBoolean("adapter_ble", false);
+    }
+
+    public static void setAdapter(Context c, String address, String name, boolean ble) {
+        sp(c).edit().putString("adapter_address", address).putString("adapter_name", name)
+                .putBoolean("adapter_ble", ble).apply();
     }
 
     public static boolean imperial(Context c) {
@@ -100,5 +106,14 @@ public final class Prefs {
             sb.append(pid);
         }
         sp(c).edit().putString("supported_pids", sb.toString()).apply();
+    }
+
+    /** Index into Theme.ALL. */
+    public static int theme(Context c) {
+        return sp(c).getInt("theme", 0);
+    }
+
+    public static void setTheme(Context c, int index) {
+        sp(c).edit().putInt("theme", index).apply();
     }
 }

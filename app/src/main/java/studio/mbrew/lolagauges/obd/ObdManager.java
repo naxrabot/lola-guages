@@ -6,11 +6,15 @@ import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothManager;
 import android.bluetooth.BluetoothSocket;
 import android.content.Context;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.SystemClock;
 
+import java.io.Closeable;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
@@ -21,6 +25,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 import studio.mbrew.lolagauges.DashStore;
+import studio.mbrew.lolagauges.ObdService;
 import studio.mbrew.lolagauges.Prefs;
 
 /**
@@ -32,6 +37,15 @@ public final class ObdManager {
     public enum State { IDLE, CONNECTING, WAITING_FOR_CAR, LIVE, ERROR }
 
     private static final UUID SPP = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB");
+
+    /**
+     * How long to wait between checks for the car's computer while the ignition is off. The
+     * gaps grow so a parked car is not kept awake by constant questions.
+     */
+    private static final long[] PROBE_WAITS = {2500, 2500, 5000, 10000, 20000, 30000, 60000};
+
+    /** With no screen showing and no live data for this long, let go of the adapter. */
+    private static final long UNATTENDED_LIMIT_MS = 15 * 60 * 1000;
 
     private static ObdManager instance;
 
@@ -58,6 +72,7 @@ public final class ObdManager {
     private volatile float readingsPerSecond;
     private volatile long fastStaleMs = 3000;
     private volatile long slowStaleMs = 20000;
+    private volatile boolean nudge;
 
     private ObdManager(Context app) {
         this.app = app;
@@ -159,12 +174,22 @@ public final class ObdManager {
      * Only gauges somebody is looking at are polled, which keeps the visible ones fast.
      */
     public void setPhoneKeys(Collection<String> keys) {
+        if (phoneKeys == null && keys != null) {
+            nudge = true; // someone just started looking: check for the car right away
+        }
         phoneKeys = keys == null ? null : new HashSet<>(keys);
     }
 
     /** Same, for the Android Auto screen. */
     public void setCarKeys(Collection<String> keys) {
+        if (carKeys == null && keys != null) {
+            nudge = true;
+        }
         carKeys = keys == null ? null : new HashSet<>(keys);
+    }
+
+    private boolean unattended() {
+        return phoneKeys == null && carKeys == null;
     }
 
     public boolean hasCarClient() {
@@ -253,7 +278,9 @@ public final class ObdManager {
         private final boolean demo;
         private final Thread thread;
         private volatile boolean active = true;
-        private volatile BluetoothSocket socket;
+        private volatile Closeable link;
+        private int failures;
+        private long lastLive = SystemClock.elapsedRealtime();
 
         Worker(boolean demo) {
             this.demo = demo;
@@ -268,8 +295,8 @@ public final class ObdManager {
         }
 
         private void closeSocket() {
-            BluetoothSocket s = socket;
-            socket = null;
+            Closeable s = link;
+            link = null;
             if (s != null) {
                 try {
                     s.close();
@@ -333,11 +360,39 @@ public final class ObdManager {
                     fail("Unexpected error: " + e.getMessage());
                 }
                 closeSocket();
+                if (active && giveUpIfUnattended()) {
+                    return;
+                }
                 if (active) {
                     Thread.interrupted(); // clear, so the retry pause really waits
-                    pause(3000);
+                    // Retry quickly at first, then ease off (3s, 6s, 12s, 24s, 30s...).
+                    pause(Math.min(30000L, 3000L << Math.min(failures, 4)));
+                    failures++;
                 }
             }
+        }
+
+        /**
+         * Nobody is looking and there has been no live data for a while (car parked, or the
+         * phone walked away): stop instead of retrying for hours. Opening the app or the car
+         * screen connects again.
+         */
+        private boolean giveUpIfUnattended() {
+            if (!unattended()
+                    || SystemClock.elapsedRealtime() - lastLive < UNATTENDED_LIMIT_MS) {
+                return false;
+            }
+            boolean wasCurrent;
+            synchronized (lock) {
+                wasCurrent = current == this;
+                if (wasCurrent) {
+                    stopLocked();
+                }
+            }
+            if (wasCurrent) {
+                app.stopService(new Intent(app, ObdService.class));
+            }
+            return true;
         }
 
         private void fail(String message) {
@@ -365,36 +420,51 @@ public final class ObdManager {
                 throw new IOException("Bluetooth is turned off");
             }
 
-            publish(State.CONNECTING, "Connecting to adapter…");
+            publish(State.CONNECTING, "Connecting to adapter\u2026");
             BluetoothDevice device = adapter.getRemoteDevice(address);
-            BluetoothSocket s;
-            try {
-                s = device.createRfcommSocketToServiceRecord(SPP);
-                socket = s;
+            InputStream is;
+            OutputStream os;
+            if (Prefs.adapterBle(app)) {
+                // Bluetooth LE adapters (Veepeak OBDCheck BLE and similar): no pairing needed.
+                BleLink ble = BleLink.connect(app, device);
+                link = ble;
                 if (!active) {
                     throw new IOException("Stopped");
                 }
-                s.connect();
-            } catch (IOException first) {
-                closeSocket();
-                if (!active) {
-                    throw first;
-                }
-                // Many clone adapters only accept the insecure variant.
+                is = ble.input();
+                os = ble.output();
+            } else {
+                BluetoothSocket s;
                 try {
-                    s = device.createInsecureRfcommSocketToServiceRecord(SPP);
-                    socket = s;
+                    s = device.createRfcommSocketToServiceRecord(SPP);
+                    link = s;
                     if (!active) {
                         throw new IOException("Stopped");
                     }
                     s.connect();
-                } catch (IOException second) {
-                    throw new IOException(
-                            "Can't reach the adapter (is it plugged in and paired?)");
+                } catch (IOException first) {
+                    closeSocket();
+                    if (!active) {
+                        throw first;
+                    }
+                    // Many clone adapters only accept the insecure variant.
+                    try {
+                        s = device.createInsecureRfcommSocketToServiceRecord(SPP);
+                        link = s;
+                        if (!active) {
+                            throw new IOException("Stopped");
+                        }
+                        s.connect();
+                    } catch (IOException second) {
+                        throw new IOException(
+                                "Can't reach the adapter (is it plugged in and paired?)");
+                    }
                 }
+                is = s.getInputStream();
+                os = s.getOutputStream();
             }
 
-            ElmSession elm = new ElmSession(s.getInputStream(), s.getOutputStream());
+            ElmSession elm = new ElmSession(is, os);
             publish(State.CONNECTING, "Setting up adapter…");
             String version = elm.init();
             synchronized (lock) {
@@ -402,20 +472,51 @@ public final class ObdManager {
                     adapterVersion = version;
                 }
             }
+            failures = 0;
 
             while (active) {
                 // Wait for the car's computer to answer (ignition on).
                 publish(State.WAITING_FOR_CAR,
                         "Adapter connected — waiting for the car (turn ignition on)");
                 Set<Integer> pids = null;
+                int tries = 0;
+                double baseline = Double.NaN;
+                nudge = false;
                 while (active && pids == null) {
                     pids = elm.querySupportedPids();
                     double v = elm.readAdapterVoltage();
                     if (!Double.isNaN(v)) {
                         put(Gauge.KEY_BATTERY, v);
+                        if (Double.isNaN(baseline)) {
+                            baseline = v;
+                        }
                     }
-                    if (pids == null) {
-                        pause(2500);
+                    if (pids != null) {
+                        break;
+                    }
+                    if (giveUpIfUnattended()) {
+                        return;
+                    }
+                    // Wait before asking the car again. Meanwhile only the adapter's own
+                    // voltage reading is used (no traffic on the car's network); a jump in
+                    // voltage means the engine started, so check straight away.
+                    long wait = PROBE_WAITS[Math.min(tries++, PROBE_WAITS.length - 1)];
+                    long until = SystemClock.elapsedRealtime() + wait;
+                    while (active && !nudge && SystemClock.elapsedRealtime() < until) {
+                        pause(Math.min(2500, Math.max(1, until - SystemClock.elapsedRealtime())));
+                        if (wait > 5000 && active) {
+                            double now = elm.readAdapterVoltage();
+                            if (!Double.isNaN(now)) {
+                                put(Gauge.KEY_BATTERY, now);
+                                if (now >= 13.2 || now - baseline >= 0.5) {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if (nudge) {
+                        nudge = false;
+                        tries = 0;
                     }
                 }
                 if (!active) {
@@ -442,6 +543,7 @@ public final class ObdManager {
             long rateStart = SystemClock.elapsedRealtime();
             while (active) {
                 long cycleStart = SystemClock.elapsedRealtime();
+                lastLive = cycleStart;
                 Set<String> wanted = wantedKeys();
                 boolean wantEconomy = wanted.contains(Gauge.KEY_MPG)
                         && isSupported(Gauge.byKey(Gauge.KEY_MPG));

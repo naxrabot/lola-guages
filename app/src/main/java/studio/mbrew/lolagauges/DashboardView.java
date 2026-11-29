@@ -4,6 +4,7 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.RectF;
+import android.os.SystemClock;
 import android.view.GestureDetector;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
@@ -62,6 +63,7 @@ public final class DashboardView extends View {
     private float downX;
     private float downY;
     private boolean imperial;
+    private Theme theme = Theme.get(0);
     private Listener listener;
 
     public DashboardView(Context context) {
@@ -117,14 +119,18 @@ public final class DashboardView extends View {
                             return false;
                         }
                         float f = d.getScaleFactor();
-                        float cx = selected.x + selected.w / 2f;
-                        float cy = selected.y + selected.h / 2f;
-                        float w = clamp(selected.w * f, minW(), 1f);
-                        float h = clamp(selected.h * f, minH(), 1f);
-                        selected.w = w;
-                        selected.h = h;
-                        selected.x = clamp(cx - w / 2f, 0f, 1f - w);
-                        selected.y = clamp(cy - h / 2f, 0f, 1f - h);
+                        if (selected.square) {
+                            setSquareSide(selected, selected.w * getWidth() * f, true);
+                        } else {
+                            float cx = selected.x + selected.w / 2f;
+                            float cy = selected.y + selected.h / 2f;
+                            float w = clamp(selected.w * f, minW(), 1f);
+                            float h = clamp(selected.h * f, minH(), 1f);
+                            selected.w = w;
+                            selected.h = h;
+                            selected.x = clamp(cx - w / 2f, 0f, 1f - w);
+                            selected.y = clamp(cy - h / 2f, 0f, 1f - h);
+                        }
                         changed = true;
                         invalidate();
                         return true;
@@ -184,7 +190,7 @@ public final class DashboardView extends View {
         }
         if (force || !sig.toString().equals(autoSignature)) {
             autoSignature = sig.toString();
-            items = DashStore.autoLayout(gauges, landscape(), style, color);
+            items = Layouts.autoLayout(gauges, landscape(), style, color, aspect());
         }
     }
 
@@ -196,6 +202,7 @@ public final class DashboardView extends View {
     /** Called about ten times a second by the activity. */
     public void tick(boolean imperial) {
         this.imperial = imperial;
+        theme = Theme.get(Prefs.theme(getContext()));
         rebuildAuto(false);
         // Tell the connection which gauges are on screen, so only those are polled.
         obd.setPhoneKeys(keysOnScreen());
@@ -241,6 +248,11 @@ public final class DashboardView extends View {
         float h = Math.max(minH(), landscape() ? 0.46f : 0.22f);
         DashItem item = new DashItem(g.key, (1f - w) / 2f, (1f - h) / 2f, w, h,
                 Prefs.themeStyle(getContext()), Prefs.themeColor(getContext()));
+        if (item.style == GaugeRenderer.STYLE_BAR || item.style == GaugeRenderer.STYLE_NUMBER) {
+            item.square = false;
+        } else {
+            Layouts.makeSquare(item, aspect());
+        }
         items.add(item);
         save();
         select(item);
@@ -298,29 +310,103 @@ public final class DashboardView extends View {
         invalidate();
     }
 
+    private float aspect() {
+        return getHeight() == 0 ? 1f : (float) getWidth() / getHeight();
+    }
+
+    /** Sets a square gauge's side in pixels, keeping it on screen and big enough to read. */
+    private void setSquareSide(DashItem i, float sidePx, boolean keepCenter) {
+        float w = getWidth();
+        float h = getHeight();
+        sidePx = clamp(sidePx, Math.min(60 * density, Math.min(w, h)), Math.min(w, h));
+        float cx = (i.x + i.w / 2f) * w;
+        float cy = (i.y + i.h / 2f) * h;
+        i.w = sidePx / w;
+        i.h = sidePx / h;
+        if (keepCenter) {
+            i.x = (cx - sidePx / 2f) / w;
+            i.y = (cy - sidePx / 2f) / h;
+        }
+        i.x = clamp(i.x, 0f, 1f - i.w);
+        i.y = clamp(i.y, 0f, 1f - i.h);
+    }
+
+    private void afterNumericChange(boolean commit) {
+        if (commit) {
+            save();
+            if (listener != null) {
+                listener.onSelectionChanged(selected);
+            }
+        }
+        invalidate();
+    }
+
     /**
-     * Places the selected gauge by numbers. All four are fractions of the screen (0..1) and
-     * are pulled back inside the screen and above the minimum size if needed.
+     * Size of the selected gauge as a fraction of the screen's shorter side (square gauges),
+     * growing and shrinking around its centre.
      */
-    public void setSelectedBounds(float x, float y, float w, float h) {
+    public void setSelectedSide(float fractionOfShortSide, boolean commit) {
+        if (selected == null) {
+            return;
+        }
+        setSquareSide(selected, fractionOfShortSide * Math.min(getWidth(), getHeight()), true);
+        afterNumericChange(commit);
+    }
+
+    /** Width and height as fractions of the screen, for gauges that are not kept square. */
+    public void setSelectedSize(float w, float h, boolean commit) {
         if (selected == null) {
             return;
         }
         selected.w = clamp(w, minW(), 1f);
         selected.h = clamp(h, minH(), 1f);
+        selected.x = clamp(selected.x, 0f, 1f - selected.w);
+        selected.y = clamp(selected.y, 0f, 1f - selected.h);
+        afterNumericChange(commit);
+    }
+
+    /** Position of the selected gauge's left and top edges as fractions of the screen. */
+    public void setSelectedPosition(float x, float y, boolean commit) {
+        if (selected == null) {
+            return;
+        }
         selected.x = clamp(x, 0f, 1f - selected.w);
         selected.y = clamp(y, 0f, 1f - selected.h);
-        save();
-        if (listener != null) {
-            listener.onSelectionChanged(selected);
+        afterNumericChange(commit);
+    }
+
+    /** Turns "keep square" on or off for the selected gauge. */
+    public void setSelectedSquare(boolean square) {
+        if (selected == null || selected.square == square) {
+            return;
         }
-        invalidate();
+        if (square) {
+            Layouts.makeSquare(selected, aspect());
+        } else {
+            selected.square = false;
+        }
+        afterNumericChange(true);
+    }
+
+    /** The selected square gauge's side as a fraction of the screen's shorter side. */
+    public float selectedSide() {
+        if (selected == null || getWidth() == 0) {
+            return 0f;
+        }
+        return selected.w * getWidth() / Math.min(getWidth(), getHeight());
+    }
+
+    /** Switches every gauge to a theme's colour and redraws with its look. */
+    public void applyTheme(int index) {
+        Prefs.setTheme(getContext(), index);
+        theme = Theme.get(index);
+        setAllColors(theme.accent);
     }
 
     /** Switches this orientation to a premade layout (0 = the automatic grid). */
     public void applyPreset(int which) {
-        List<DashItem> preset = Presets.build(which, landscape(), obd,
-                Prefs.themeColor(getContext()));
+        List<DashItem> preset = Presets.build(which, landscape(), obd::isSupported,
+                Prefs.themeColor(getContext()), aspect());
         select(null);
         if (preset == null) {
             DashStore.clear(getContext(), landscape());
@@ -438,6 +524,14 @@ public final class DashboardView extends View {
                     selected.y = clamp(snap(y - grabY) / getHeight(), 0f, 1f - selected.h);
                     changed = true;
                     invalidate();
+                } else if (mode == MODE_RESIZE && selected.square) {
+                    float left = selected.x * getWidth();
+                    float top = selected.y * getHeight();
+                    float side = Math.max(snap(x) - left, snap(y) - top);
+                    side = Math.min(side, Math.min(getWidth() - left, getHeight() - top));
+                    setSquareSide(selected, side, false);
+                    changed = true;
+                    invalidate();
                 } else if (mode == MODE_RESIZE) {
                     float right = snap(x) / getWidth();
                     float bottom = snap(y) / getHeight();
@@ -470,6 +564,8 @@ public final class DashboardView extends View {
     protected void onDraw(Canvas canvas) {
         boolean animating = false;
         boolean filter = !editing && obd.knowsSupport();
+        long now = SystemClock.uptimeMillis();
+        renderer.drawBackground(canvas, getWidth(), getHeight(), theme, now);
         int drawn = 0;
         for (DashItem i : items) {
             if (i.gauge == null || (filter && !obd.isSupported(i.gauge))) {
@@ -480,11 +576,11 @@ public final class DashboardView extends View {
             if (editing) {
                 float r = 14 * density;
                 paint.setStyle(Paint.Style.FILL);
-                paint.setColor(i == selected ? 0x1FFFFFFF : 0x0DFFFFFF);
+                paint.setColor(theme.overlay(i == selected ? 0x1F : 0x0D));
                 canvas.drawRoundRect(rect, r, r, paint);
                 paint.setStyle(Paint.Style.STROKE);
                 paint.setStrokeWidth((i == selected ? 2f : 1f) * density);
-                paint.setColor(i == selected ? i.color : 0x33FFFFFF);
+                paint.setColor(i == selected ? i.color : theme.overlay(0x40));
                 canvas.drawRoundRect(rect, r, r, paint);
             }
 
@@ -503,7 +599,9 @@ public final class DashboardView extends View {
             }
             shown.put(i.key, show);
 
-            renderer.draw(canvas, rect, i.gauge, show, actual, imperial, i.style, i.color);
+            renderer.draw(canvas, rect, i.gauge, show, actual, imperial, i.style, i.color,
+                    theme, now);
+            toRect(i); // the renderer may have reused the rectangle
 
             if (editing && i == selected) {
                 paint.setStyle(Paint.Style.FILL);
@@ -523,7 +621,7 @@ public final class DashboardView extends View {
         if (drawn == 0) {
             paint.setStyle(Paint.Style.FILL);
             paint.setTextAlign(Paint.Align.CENTER);
-            paint.setColor(GaugeRenderer.COLOR_DIM);
+            paint.setColor(theme.dim);
             paint.setTextSize(16 * density);
             canvas.drawText(editing ? "Tap Add to place a gauge"
                             : "No gauges to show \u2014 hold the screen to edit",
@@ -532,6 +630,8 @@ public final class DashboardView extends View {
         }
         if (animating) {
             postInvalidateOnAnimation();
+        } else if (theme.animated) {
+            postInvalidateDelayed(33); // about 30 frames a second for flames and blinking
         }
     }
 }

@@ -1,6 +1,7 @@
 # Lola Gauges
 
-Live gauges for the Corolla from a Bluetooth ELM327 OBD-II adapter, on the phone and on Android Auto.
+Live gauges for the Corolla from a Bluetooth OBD-II adapter (Bluetooth LE such as the Veepeak
+OBDCheck BLE, or classic ELM327), on the phone and on Android Auto.
 
 - Asks the car which readings it supports and only shows those.
 - Gauges: battery voltage, coolant, oil temp (if the car reports it), RPM, speed, fuel economy,
@@ -14,6 +15,12 @@ Live gauges for the Corolla from a Bluetooth ELM327 OBD-II adapter, on the phone
   a choice of this gauge or all gauges.
 - Only gauges that are on screen are polled, readings that stop arriving turn to `--` instead
   of freezing, and the status bar shows live readings per second.
+- Themes change the whole look, not only colours: Midnight (neon), Inferno (animated flames),
+  Asphalt (dark and gritty), Tuner (white-face needle dials), Neko (blinking cats), Sakura
+  (candy stripes and hearts). All drawn in code, no image files.
+- Size panel with sliders and +/- buttons; gauges stay square unless "Keep square" is unticked.
+- When the car is off the app asks the car less and less often, and lets go of the adapter
+  after 15 minutes with no screen showing, so a parked car is not kept awake.
 - Demo mode (menu) shows simulated data so the screens can be tried without the car.
 - Android Auto: grid of dials, refreshed about once a second. Needs "Unknown sources" turned on
   in Android Auto's developer settings (menu > Android Auto setup explains how).
@@ -35,8 +42,11 @@ Releases page. Locally: `gradle assembleDebug` (JDK 17, Android SDK 35).
 ## Layout
 
 - `obd/CommandGuard` - the read-only allowlist
+- `obd/BleLink`, `obd/ByteQueue` - Bluetooth LE serial link
 - `obd/ElmSession` - ELM327 protocol (stream in, stream out; no Android code)
 - `obd/Gauge` - gauge list, PID decoding, unit conversion
 - `obd/ObdManager` - Bluetooth connection, polling loop, demo mode
-- `MainActivity`, `DashboardView`, `GaugeRenderer`, `DashStore` - phone UI and saved layouts
+- `MainActivity`, `DashboardView`, `DashStore` - phone UI and saved layouts
+- `Theme`, `GaugeRenderer` - themes and all drawing
+- `Layouts`, `Presets` - automatic grid, square fitting, premade layouts
 - `car/` - Android Auto screen
