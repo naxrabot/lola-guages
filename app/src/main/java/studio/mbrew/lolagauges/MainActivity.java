@@ -34,6 +34,7 @@ import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.PopupMenu;
+import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -44,6 +45,7 @@ import java.util.Locale;
 import java.util.Set;
 
 import studio.mbrew.lolagauges.obd.Gauge;
+import studio.mbrew.lolagauges.obd.GaugeInfo;
 import studio.mbrew.lolagauges.obd.ObdManager;
 
 /**
@@ -79,6 +81,12 @@ public final class MainActivity extends Activity implements DashboardView.Listen
     private SliderRow rowLeft;
     private SliderRow rowTop;
     private boolean syncing;
+    private ScrollView infoPanel;
+    private TextView infoTitle;
+    private TextView infoNow;
+    private TextView infoBody;
+    private Gauge infoGauge;
+    private String infoShown = "";
     private long barVisibleUntil;
     private Runnable afterPermission;
 
@@ -169,6 +177,7 @@ public final class MainActivity extends Activity implements DashboardView.Listen
         root.addView(editScroll, editLp);
 
         buildSizePanel(root);
+        buildInfoPanel(root);
 
         setContentView(root);
         goFullScreen();
@@ -176,7 +185,7 @@ public final class MainActivity extends Activity implements DashboardView.Listen
 
         if (!Prefs.hintShown(this)) {
             Prefs.setHintShown(this);
-            Toast.makeText(this, "Tap for the menu. Hold a gauge to move, resize or restyle it.",
+            Toast.makeText(this, "Tap a gauge to learn about it. Hold a gauge to move, resize or restyle it.",
                     Toast.LENGTH_LONG).show();
         }
     }
@@ -237,6 +246,7 @@ public final class MainActivity extends Activity implements DashboardView.Listen
 
     private void refresh() {
         dashboard.tick(Prefs.imperial(this));
+        refreshInfo();
 
         String status = obd.status();
         if (!obd.isRunning() && !Prefs.demoMode(this)) {
@@ -263,15 +273,138 @@ public final class MainActivity extends Activity implements DashboardView.Listen
     // ---- dashboard callbacks ---------------------------------------------------------------
 
     @Override
-    public void onTap() {
-        boolean showing = SystemClock.uptimeMillis() < barVisibleUntil;
-        barVisibleUntil = showing ? 0 : SystemClock.uptimeMillis() + BAR_VISIBLE_MS;
+    public void onTap(DashItem item) {
+        if (item != null && item.gauge != null && item.gauge != infoGauge) {
+            // Tapped a gauge: explain it. The menu bar comes up too, so it is always reachable.
+            openInfo(item);
+            barVisibleUntil = SystemClock.uptimeMillis() + BAR_VISIBLE_MS;
+        } else if (infoGauge != null) {
+            closeInfo(); // tapped the same gauge again, or empty space
+        } else {
+            boolean showing = SystemClock.uptimeMillis() < barVisibleUntil;
+            barVisibleUntil = showing ? 0 : SystemClock.uptimeMillis() + BAR_VISIBLE_MS;
+        }
         refresh();
+    }
+
+    // ---- gauge information card ------------------------------------------------------------
+
+    private void buildInfoPanel(FrameLayout root) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(12), dp(14), dp(16));
+
+        LinearLayout head = new LinearLayout(this);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        infoTitle = text("", 18, GaugeRenderer.COLOR_TEXT);
+        infoTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        head.addView(infoTitle, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        TextView close = barButton("Close", v -> {
+            closeInfo();
+            refresh();
+        });
+        close.setTextColor(GaugeRenderer.COLORS[2]);
+        head.addView(close);
+        box.addView(head);
+
+        infoNow = text("", 14, GaugeRenderer.COLOR_TEXT);
+        infoNow.setPadding(0, dp(2), 0, dp(4));
+        box.addView(infoNow);
+        infoBody = text("", 14, GaugeRenderer.COLOR_TEXT);
+        infoBody.setLineSpacing(dp(3), 1f);
+        box.addView(infoBody);
+
+        infoPanel = new ScrollView(this);
+        infoPanel.setBackground(pill().getBackground());
+        infoPanel.setElevation(dp(8));
+        infoPanel.setClipToOutline(true);
+        infoPanel.addView(box);
+        infoPanel.setVisibility(View.GONE);
+        root.addView(infoPanel, new FrameLayout.LayoutParams(dp(340),
+                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END | Gravity.CENTER_VERTICAL));
+    }
+
+    private void openInfo(DashItem item) {
+        infoGauge = item.gauge;
+        infoShown = "";
+        dashboard.setInfoKey(item.key);
+        // Sit on the side of the screen away from the gauge, so it stays visible.
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        boolean landscape = dm.widthPixels > dm.heightPixels;
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) infoPanel.getLayoutParams();
+        if (landscape) {
+            lp.gravity = (item.x + item.w / 2f < 0.5f ? Gravity.END : Gravity.START)
+                    | Gravity.CENTER_VERTICAL;
+            lp.width = dp(340);
+        } else {
+            lp.gravity = (item.y + item.h / 2f < 0.5f ? Gravity.BOTTOM : Gravity.TOP)
+                    | Gravity.CENTER_HORIZONTAL;
+            lp.width = ViewGroup.LayoutParams.MATCH_PARENT;
+        }
+        lp.setMargins(dp(12), dp(12), dp(12), dp(12));
+        infoPanel.setLayoutParams(lp);
+        infoPanel.scrollTo(0, 0);
+        infoPanel.setVisibility(View.VISIBLE);
+    }
+
+    private void closeInfo() {
+        infoGauge = null;
+        dashboard.setInfoKey(null);
+        infoPanel.setVisibility(View.GONE);
+    }
+
+    /** Keeps the live number on the card current. */
+    private void refreshInfo() {
+        Gauge g = infoGauge;
+        if (g == null) {
+            return;
+        }
+        boolean imperial = Prefs.imperial(this);
+        double now = obd.value(g);
+        double peak = obd.peak(g);
+        String unit = g.displayUnit(imperial);
+        String line = "Now: " + g.format(now, imperial) + " " + unit;
+        if (!Double.isNaN(peak)) {
+            line += "   \u00B7   Highest this session: " + g.format(peak, imperial) + " " + unit;
+        }
+        boolean warn = g.isWarning(now);
+        boolean missing = obd.knowsSupport() && !obd.isSupported(g);
+        String key = g.key + imperial + line + warn + missing;
+        if (key.equals(infoShown)) {
+            return;
+        }
+        infoShown = key;
+        infoTitle.setText(g.label);
+        infoNow.setText(missing ? "Your car does not report this reading."
+                : warn ? line + "\nOutside the normal range right now." : line);
+        infoNow.setTextColor(warn || missing ? GaugeRenderer.COLORS[3]
+                : GaugeRenderer.COLORS[2]);
+        GaugeInfo info = GaugeInfo.get(g, imperial);
+        android.text.SpannableStringBuilder body = new android.text.SpannableStringBuilder();
+        section(body, "What it is", info.what);
+        section(body, "Normal readings", info.normal);
+        if (!info.watch.isEmpty()) {
+            section(body, "What to watch for", info.watch);
+        }
+        infoBody.setText(body);
+    }
+
+    private void section(android.text.SpannableStringBuilder out, String heading, String text) {
+        int start = out.length();
+        out.append(heading.toUpperCase(Locale.US)).append("\n");
+        out.setSpan(new android.text.style.ForegroundColorSpan(GaugeRenderer.COLOR_DIM), start,
+                out.length(), 0);
+        out.setSpan(new android.text.style.RelativeSizeSpan(0.82f), start, out.length(), 0);
+        out.append(text).append("\n\n");
     }
 
     @Override
     public void onEditChanged(boolean editing) {
         editScroll.setVisibility(editing ? View.VISIBLE : View.GONE);
+        if (editing) {
+            closeInfo(); // holding a gauge to move it puts the card away
+        }
         if (!editing) {
             sizePanel.setVisibility(View.GONE);
         }

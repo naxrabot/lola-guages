@@ -47,6 +47,7 @@ to the adapter must add an entry here.
 | Service reminders | `01A6` odometer where the car supports it, plus the `0180`/`01A0`/`01C0` "what do you support" questions | Read-only (service 01). Does not reset the car's own maintenance message |
 | Android Auto pages and alerts | Nothing new. A scan from the car screen is the same read-only scan | Read-only |
 | Themes, layouts, sizing | Nothing | Display only |
+| Gauge information cards (tap a gauge) | Nothing. Text built into the app, plus values already being read | Display only |
 
 ## What software cannot rule out
 

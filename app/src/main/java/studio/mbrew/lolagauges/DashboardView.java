@@ -28,7 +28,8 @@ import studio.mbrew.lolagauges.obd.ObdManager;
 public final class DashboardView extends View {
 
     public interface Listener {
-        void onTap();
+        /** A tap while not editing. item is the gauge under the finger, or null. */
+        void onTap(DashItem item);
 
         void onEditChanged(boolean editing);
 
@@ -64,6 +65,7 @@ public final class DashboardView extends View {
     private float downY;
     private boolean imperial;
     private Theme theme = Theme.get(0);
+    private String infoKey;
     private Listener listener;
 
     public DashboardView(Context context) {
@@ -105,7 +107,7 @@ public final class DashboardView extends View {
                         select(itemAt(e.getX(), e.getY()));
                     }
                 } else if (listener != null) {
-                    listener.onTap();
+                    listener.onTap(itemAt(e.getX(), e.getY()));
                 }
                 return true;
             }
@@ -307,6 +309,12 @@ public final class DashboardView extends View {
         if (!auto) {
             save();
         }
+        invalidate();
+    }
+
+    /** Outlines the gauge whose information card is open (null for none). */
+    public void setInfoKey(String key) {
+        infoKey = key;
         invalidate();
     }
 
@@ -603,6 +611,13 @@ public final class DashboardView extends View {
                     theme, now);
             toRect(i); // the renderer may have reused the rectangle
 
+            if (!editing && i.key.equals(infoKey)) {
+                float r = 14 * density;
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(2 * density);
+                paint.setColor(i.color);
+                canvas.drawRoundRect(rect, r, r, paint);
+            }
             if (editing && i == selected) {
                 paint.setStyle(Paint.Style.FILL);
                 paint.setColor(i.color);
