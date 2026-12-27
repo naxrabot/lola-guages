@@ -199,6 +199,7 @@ public final class MainActivity extends Activity implements DashboardView.Listen
         }
         handler.post(tick);
         ServiceReminder.check(this);
+        HealthNotifier.check(this);
     }
 
     @Override
@@ -919,6 +920,7 @@ public final class MainActivity extends Activity implements DashboardView.Listen
         PopupMenu menu = new PopupMenu(this, anchor);
         menu.getMenu().add(0, 1, 0, "Choose OBD adapter");
         menu.getMenu().add(0, 2, 1, "Edit layout");
+        menu.getMenu().add(0, 14, 0, "Health check");
         menu.getMenu().add(0, 10, 0, "Engine codes");
         menu.getMenu().add(0, 11, 0, "Performance timers");
         menu.getMenu().add(0, 12, 0, "Battery health");
@@ -965,6 +967,7 @@ public final class MainActivity extends Activity implements DashboardView.Listen
                 case 11:
                 case 12:
                 case 13:
+                case 14:
                     ToolsActivity.open(this, item.getItemId() - 10);
                     return true;
                 default:

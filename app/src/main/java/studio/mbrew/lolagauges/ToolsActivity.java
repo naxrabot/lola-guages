@@ -35,6 +35,8 @@ import studio.mbrew.lolagauges.obd.BatteryHealth;
 import studio.mbrew.lolagauges.obd.DiagReport;
 import studio.mbrew.lolagauges.obd.Dtc;
 import studio.mbrew.lolagauges.obd.Gauge;
+import studio.mbrew.lolagauges.obd.HealthLog;
+import studio.mbrew.lolagauges.obd.Insights;
 import studio.mbrew.lolagauges.obd.ObdManager;
 import studio.mbrew.lolagauges.obd.PerfTracker;
 
@@ -50,9 +52,10 @@ public final class ToolsActivity extends Activity {
     public static final int TAB_PERF = 1;
     public static final int TAB_BATTERY = 2;
     public static final int TAB_SERVICE = 3;
+    public static final int TAB_HEALTH = 4;
 
     private static final String[] TAB_NAMES = {"Engine codes", "Performance", "Battery",
-            "Service"};
+            "Service", "Health check"};
     private static final int GOOD = 0xFF5CF2A6;
     private static final int WARN = 0xFFFFB703;
     private static final int BAD = 0xFFFF3B47;
@@ -172,6 +175,9 @@ public final class ToolsActivity extends Activity {
             case TAB_SERVICE:
                 buildService(views, sig);
                 break;
+            case TAB_HEALTH:
+                buildHealth(views, sig);
+                break;
             default:
                 buildCodes(views, sig);
         }
@@ -255,6 +261,99 @@ public final class ToolsActivity extends Activity {
             box.addView(d);
         }
         out.add(card(box));
+    }
+
+    // ---- health check ----------------------------------------------------------------------
+
+    private void buildHealth(List<View> out, StringBuilder sig) {
+        boolean demo = obd.isDemo();
+        HealthLog log = demo ? Insights.demoLog() : obd.health();
+        DiagReport report = demo ? Insights.demoReport() : obd.diagnostics();
+        List<Insights.Finding> findings = Insights.analyze(log, report, Prefs.imperial(this));
+        sig.append(demo).append(log.dayCount());
+        for (Insights.Finding f : findings) {
+            sig.append(f.id).append(f.severity).append(f.evidence);
+        }
+
+        if (demo) {
+            out.add(note("Demo mode: this is a made-up history with a few problems in it, to "
+                    + "show what findings look like. Your car's real history is kept "
+                    + "separately."));
+        }
+        int worst = Insights.worst(findings);
+        String headline = worst >= Insights.ACT ? "Something needs attention"
+                : worst == Insights.WATCH ? "Something to keep an eye on"
+                : worst == Insights.NOTE ? "Looking fine, with a note"
+                : worst == Insights.OK ? "Nothing of concern found" : "Still learning your car";
+        LinearLayout top = column();
+        top.addView(line(headline, 18, worst >= Insights.ACT ? BAD
+                : worst == Insights.WATCH ? WARN : worst >= Insights.OK ? GOOD
+                : GaugeRenderer.COLOR_DIM));
+        top.addView(line("Based on " + log.dayCount() + (log.dayCount() == 1 ? " day" : " days")
+                + " of driving with the app connected.", 13, GaugeRenderer.COLOR_DIM));
+        out.add(card(top));
+
+        boolean saidChecked = false;
+        for (Insights.Finding f : findings) {
+            if (f.severity <= Insights.OK && !saidChecked) {
+                saidChecked = true;
+                out.add(heading("Checked"));
+            }
+            String tag;
+            int color;
+            switch (f.severity) {
+                case Insights.ACT:
+                    tag = "HAVE IT LOOKED AT";
+                    color = BAD;
+                    break;
+                case Insights.WATCH:
+                    tag = "KEEP AN EYE ON IT";
+                    color = WARN;
+                    break;
+                case Insights.NOTE:
+                    tag = "WORTH KNOWING";
+                    color = GaugeRenderer.COLORS[1];
+                    break;
+                case Insights.OK:
+                    tag = "NORMAL";
+                    color = GOOD;
+                    break;
+                default:
+                    tag = "LEARNING";
+                    color = GaugeRenderer.COLOR_DIM;
+            }
+            LinearLayout box = column();
+            TextView t = line(tag, 12, color);
+            t.setLetterSpacing(0.1f);
+            t.setTypeface(Typeface.DEFAULT_BOLD);
+            box.addView(t);
+            box.addView(line(f.title, 16, GaugeRenderer.COLOR_TEXT));
+            box.addView(line(f.evidence, 14, GaugeRenderer.COLOR_DIM));
+            if (!f.advice.isEmpty()) {
+                TextView a = line(f.advice, 14, GaugeRenderer.COLOR_TEXT);
+                a.setPadding(0, dp(8), 0, dp(2));
+                box.addView(a);
+            }
+            out.add(card(box));
+        }
+        out.add(note("These are educated guesses from the engine data the car shares, not a "
+                + "diagnosis. They can be wrong, and a mechanic should confirm anything before "
+                + "you pay for parts."));
+        out.add(note("It cannot see brakes, tires, suspension, oil level, coolant level or "
+                + "leaks, and it only learns while the app is connected. Keep up the normal "
+                + "checks in the owner's manual."));
+        if (!demo) {
+            out.add(button("Clear health history", v -> new AlertDialog.Builder(this)
+                    .setTitle("Clear health history?")
+                    .setMessage("The Health check starts learning again from nothing. Do "
+                            + "this after a repair so old readings do not hide the result.")
+                    .setPositiveButton("Clear", (d, w) -> {
+                        obd.clearHealth();
+                        refresh(true);
+                    })
+                    .setNegativeButton("Cancel", null)
+                    .show()));
+        }
     }
 
     // ---- performance -----------------------------------------------------------------------

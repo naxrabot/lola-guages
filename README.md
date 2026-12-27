@@ -26,6 +26,10 @@ OBDCheck BLE, or classic ELM327), on the phone and on Android Auto.
 - Sections (menu): Engine codes (stored/pending/permanent codes with meanings, readiness),
   Performance (0-60, 1/8 and 1/4 mile, 60-0, peaks), Battery (rest, cranking dip, charging,
   history), Service (reminders by distance and time).
+- Health check: keeps a daily history of readings taken under known conditions (warm idle,
+  cruising, charging, engine starts) and flags likely problems and trends: air leaks, lean or
+  rich running, cooling, charging, a weakening battery, pending codes. Educated guesses, not
+  a diagnosis.
 - Android Auto: gauge grid, warning pop-ups, and a More menu with codes, battery and service.
 - Ten themes.
 - Demo mode (menu) shows simulated data so the screens can be tried without the car.

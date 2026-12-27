@@ -228,4 +228,23 @@ public final class Prefs {
         }
         sp(c).edit().putString("battery_history", String.join("\n", lines)).apply();
     }
+
+    // ---- health check ------------------------------------------------------------------------
+
+    public static String healthLog(Context c) {
+        return sp(c).getString("health_log", null);
+    }
+
+    public static void setHealthLog(Context c, String encoded) {
+        sp(c).edit().putString("health_log", encoded).apply();
+    }
+
+    /** The findings the user has already been notified about, comma separated. */
+    public static String healthNotified(Context c) {
+        return sp(c).getString("health_notified", "");
+    }
+
+    public static void setHealthNotified(Context c, String ids) {
+        sp(c).edit().putString("health_notified", ids).apply();
+    }
 }

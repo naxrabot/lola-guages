@@ -82,13 +82,48 @@ public final class ObdManager {
     private volatile boolean diagRunning;
     private volatile long lastDiagRequest;
 
+    /** Readings the Health check wants even when no gauge on screen is showing them. */
+    private static final String[] HEALTH_KEYS = {"05", "07", "06", "10", "0B", "42", "5C"};
+
+    private final HealthLog health;
+    private final HealthCollector collector;
+    private volatile String today = "";
+    private volatile long todayAt;
+
     private ObdManager(Context app) {
         this.app = app;
         this.remembered = Prefs.supportedPids(app);
+        this.health = HealthLog.decode(Prefs.healthLog(app));
+        this.collector = new HealthCollector(health, battery);
         perf.setBests(Prefs.perfBest(app, 0), Prefs.perfBest(app, 1), Prefs.perfBest(app, 2));
     }
 
     // ---- extras: timers, battery, peaks, trouble codes --------------------------------------
+
+    /** The history the Health check works from. */
+    public HealthLog health() {
+        return health;
+    }
+
+    public void clearHealth() {
+        health.clear();
+        saveHealth();
+    }
+
+    private void saveHealth() {
+        if (health.takeDirty()) {
+            Prefs.setHealthLog(app, health.encode());
+        }
+    }
+
+    private String today(long now) {
+        if (today.isEmpty() || now - todayAt > 60000) {
+            today = new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+                    .format(new java.util.Date());
+            todayAt = now;
+        }
+        return today;
+    }
 
     public PerfTracker perf() {
         return perf;
@@ -422,6 +457,9 @@ public final class ObdManager {
                 peaks.put(key, v);
             }
             // Everything below only watches values that were read anyway.
+            if (!demo && state == State.LIVE) {
+                collector.onReading(now, today(now), key, v);
+            }
             if ("0D".equals(key)) {
                 if (perf.onSpeed(now, v)) {
                     Prefs.setPerfBests(app, perf.best60(), perf.bestQuarter(), perf.bestBrake());
@@ -502,6 +540,8 @@ public final class ObdManager {
                 }
                 closeSocket();
                 flushDistance();
+                collector.reset();
+                saveHealth();
                 diagRequested = false;
                 if (active && giveUpIfUnattended()) {
                     return;
@@ -685,9 +725,20 @@ public final class ObdManager {
             int silentCycles = 0;
             int answered = 0;
             long rateStart = SystemClock.elapsedRealtime();
+            long liveSince = rateStart;
+            long lastHealthRead = rateStart;
+            long lastHealthSave = rateStart;
+            int healthIndex = 0;
+            boolean autoScanned = false;
             while (active) {
                 long cycleStart = SystemClock.elapsedRealtime();
                 lastLive = cycleStart;
+                // One read-only code scan per connection, a minute in, for the Health check.
+                if (!autoScanned && cycleStart - liveSince > 60000
+                        && value(Gauge.byKey("0C")) >= 400) {
+                    autoScanned = true;
+                    diagRequested = true;
+                }
                 if (diagRequested) {
                     runDiagnostics(elm);
                 }
@@ -695,6 +746,7 @@ public final class ObdManager {
                 // Always watched in the background: engine speed and battery (battery health),
                 // and the odometer if the car reports one (service reminders).
                 wanted.add("0C");
+                wanted.add("0D"); // the Health check needs to know idle from driving
                 wanted.add(Gauge.KEY_BATTERY);
                 wanted.add(Gauge.KEY_ODOMETER);
                 double rpmNow = value(Gauge.byKey("0C"));
@@ -738,6 +790,26 @@ public final class ObdManager {
                             answered++;
                         }
                     }
+                }
+                // About once a second, one extra reading for the Health check, taking turns,
+                // so trims and temperatures are followed even when they are not on screen.
+                if (cycleStart - lastHealthRead >= 1000) {
+                    lastHealthRead = cycleStart;
+                    for (int tries = 0; tries < HEALTH_KEYS.length; tries++) {
+                        Gauge g = Gauge.byKey(HEALTH_KEYS[healthIndex++ % HEALTH_KEYS.length]);
+                        if (g != null && isSupported(g) && !wanted.contains(g.key)) {
+                            askedCar = true;
+                            if (readInto(elm, g)) {
+                                carAnswered = true;
+                                answered++;
+                            }
+                            break;
+                        }
+                    }
+                }
+                if (cycleStart - lastHealthSave >= 60000) {
+                    lastHealthSave = cycleStart;
+                    saveHealth();
                 }
                 if (wantEconomy) {
                     double kmPerL = Gauge.economyKmPerL(

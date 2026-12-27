@@ -24,6 +24,7 @@ import studio.mbrew.lolagauges.obd.BatteryHealth;
 import studio.mbrew.lolagauges.obd.DiagReport;
 import studio.mbrew.lolagauges.obd.Dtc;
 import studio.mbrew.lolagauges.obd.Gauge;
+import studio.mbrew.lolagauges.obd.Insights;
 import studio.mbrew.lolagauges.obd.ObdManager;
 
 /**
@@ -35,6 +36,7 @@ public final class InfoScreen extends Screen implements DefaultLifecycleObserver
     public static final int CODES = 0;
     public static final int BATTERY = 1;
     public static final int SERVICE = 2;
+    public static final int HEALTH = 3;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ObdManager obd;
@@ -61,7 +63,9 @@ public final class InfoScreen extends Screen implements DefaultLifecycleObserver
     @Override
     public void onStart(@NonNull LifecycleOwner owner) {
         handler.removeCallbacks(tick);
-        handler.postDelayed(tick, 2000);
+        if (section != HEALTH) {
+            handler.postDelayed(tick, 2000);
+        }
     }
 
     @Override
@@ -103,6 +107,24 @@ public final class InfoScreen extends Screen implements DefaultLifecycleObserver
                     + BatteryHealth.crankVerdict(b.crankMin)));
             pane.addRow(row("Charging (highest)", volts(b.chargeMax) + " · "
                     + BatteryHealth.chargeVerdict(b.chargeMax)));
+        } else if (section == HEALTH) {
+            title = "Health check";
+            // Row titles here do change with the findings, so this page is not auto-refreshed
+            // into something Android Auto would count as a new screen: it shows up to four.
+            List<Insights.Finding> all = Insights.analyze(obd.health(), obd.diagnostics(),
+                    Prefs.imperial(getCarContext()));
+            int shown = 0;
+            for (Insights.Finding f : all) {
+                if (shown < 4 && f.severity >= Insights.NOTE) {
+                    pane.addRow(row(f.title, f.evidence));
+                    shown++;
+                }
+            }
+            if (shown == 0) {
+                pane.addRow(row(Insights.worst(all) == Insights.LEARNING
+                        ? "Still learning your car" : "Nothing of concern found",
+                        "Details and advice are in the phone app, under Health check."));
+            }
         } else if (section == SERVICE) {
             title = "Service";
             String saved = Prefs.maintenance(getCarContext());

@@ -47,6 +47,7 @@ to the adapter must add an entry here.
 | Service reminders | `01A6` odometer where the car supports it, plus the `0180`/`01A0`/`01C0` "what do you support" questions | Read-only (service 01). Does not reset the car's own maintenance message |
 | Android Auto pages and alerts | Nothing new. A scan from the car screen is the same read-only scan | Read-only |
 | Themes, layouts, sizing | Nothing | Display only |
+| Health check | No new commands. About once a second it reads one extra service 01 value (coolant, fuel trims, air flow, manifold pressure, ECU voltage, oil temp), speed is read every cycle, and one read-only code scan (`0101`, `03`, `07`, `0A`) runs per connection | Read-only. The history is stored on the phone only |
 | Gauge information cards (tap a gauge) | Nothing. Text built into the app, plus values already being read | Display only |
 
 ## What software cannot rule out

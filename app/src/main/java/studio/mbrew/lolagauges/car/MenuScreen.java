@@ -12,9 +12,11 @@ import androidx.car.app.model.Template;
 import java.util.List;
 import java.util.Locale;
 
+import studio.mbrew.lolagauges.HealthNotifier;
 import studio.mbrew.lolagauges.ServiceReminder;
 import studio.mbrew.lolagauges.obd.BatteryHealth;
 import studio.mbrew.lolagauges.obd.DiagReport;
+import studio.mbrew.lolagauges.obd.Insights;
 import studio.mbrew.lolagauges.obd.ObdManager;
 
 /** The "More" list on the car screen: engine codes, battery and service, each with a summary. */
@@ -47,7 +49,13 @@ public final class MenuScreen extends Screen {
         List<String> due = ServiceReminder.dueLines(getCarContext());
         String service = due.isEmpty() ? "Nothing coming up" : due.get(0);
 
+        List<Insights.Finding> concerns = HealthNotifier.concerns(getCarContext());
+        String health = concerns.isEmpty() ? "Nothing of concern found"
+                : concerns.size() == 1 ? concerns.get(0).title
+                : concerns.size() + " things to look at";
+
         ItemList.Builder list = new ItemList.Builder();
+        list.addItem(row("Health check", health, InfoScreen.HEALTH));
         list.addItem(row("Engine codes", codes, InfoScreen.CODES));
         list.addItem(row("Battery", battery, InfoScreen.BATTERY));
         list.addItem(row("Service", service, InfoScreen.SERVICE));

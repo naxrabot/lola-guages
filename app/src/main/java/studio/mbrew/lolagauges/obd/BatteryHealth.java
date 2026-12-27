@@ -18,6 +18,9 @@ public final class BatteryHealth {
     /** Latest volts with the engine running. */
     public double chargeNow = Double.NaN;
 
+    /** True if the app was watching when the engine was last started. */
+    public volatile boolean startObserved;
+
     private final ArrayDeque<double[]> recentOff = new ArrayDeque<>();
     private boolean engineOn;
     private long runSince;
@@ -70,7 +73,9 @@ public final class BatteryHealth {
             if (!Double.isNaN(rest)) {
                 resting = rest;
             }
-            crankMin = dip;
+            // If the app connected with the engine already running there is nothing to go on.
+            startObserved = !recentOff.isEmpty();
+            crankMin = startObserved ? dip : Double.NaN;
             chargeMax = Double.NaN;
             chargeNow = Double.NaN;
             recentOff.clear();
